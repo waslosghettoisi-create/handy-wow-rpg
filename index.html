@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Handy WoW RPG</title>
+  <style>
+    body { margin: 0; background: #1a1a2e; color: white; font-family: system-ui, sans-serif; overflow: hidden; }
+    #game { width: 100vw; height: 100vh; display: block; touch-action: none; }
+    #ui { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.6); padding: 8px; border-radius: 8px; font-size: 14px; }
+    #joystick { position: absolute; bottom: 40px; left: 40px; width: 120px; height: 120px; background: rgba(255,255,255,0.15); border-radius: 50%; }
+    #joystick-knob { position: absolute; width: 50px; height: 50px; background: rgba(255,255,255,0.5); border-radius: 50%; top: 35px; left: 35px; }
+    button { position: absolute; bottom: 50px; right: 30px; padding: 16px 24px; font-size: 18px; background: #e94560; color: white; border: none; border-radius: 12px; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="ui">
+    <div>Level: <span id="level">1</span></div>
+    <div>HP: <span id="hp">100</span>/100</div>
+    <div>XP: <span id="xp">0</span></div>
+  </div>
+  <div id="joystick"><div id="joystick-knob"></div></div>
+  <button id="attack">Angriff</button>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    let player = { x: canvas.width/2, y: canvas.height/2, r: 20, speed: 3, hp: 100, xp: 0, level: 1 };
+    let enemies = [
+      { x: 100, y: 150, r: 15, hp: 30, color: '#c0392b' },
+      { x: canvas.width-100, y: 200, r: 18, hp: 40, color: '#8e44ad' }
+    ];
+    let joystick = { active: false, dx: 0, dy: 0 };
+
+    function draw() {
+      ctx.fillStyle = '#16213e';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Player
+      ctx.fillStyle = '#3498db';
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.r, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = 'white';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('Du', player.x-10, player.y+4);
+
+      // Enemies
+      enemies.forEach(e => {
+        if (e.hp > 0) {
+          ctx.fillStyle = e.color;
+          ctx.beginPath();
+          ctx.arc(e.x, e.y, e.r, 0, Math.PI*2);
+          ctx.fill();
+          ctx.fillStyle = 'white';
+          ctx.font = '10px sans-serif';
+          ctx.fillText(e.hp, e.x-8, e.y+3);
+        }
+      });
+
+      requestAnimationFrame(draw);
+    }
+
+    // Simple movement
+    function update() {
+      if (joystick.active) {
+        player.x += joystick.dx * player.speed;
+        player.y += joystick.dy * player.speed;
+        player.x = Math.max(player.r, Math.min(canvas.width - player.r, player.x));
+        player.y = Math.max(player.r, Math.min(canvas.height - player.r, player.y));
+      }
+    }
+
+    // Joystick touch
+    const joy = document.getElementById('joystick');
+    const knob = document.getElementById('joystick-knob');
+    joy.addEventListener('touchstart', e => { joystick.active = true; }, {passive: false});
+    joy.addEventListener('touchmove', e => {
+      e.preventDefault();
+      const rect = joy.getBoundingClientRect();
+      const touch = e.touches[0];
+      let x = touch.clientX - rect.left - 60;
+      let y = touch.clientY - rect.top - 60;
+      const dist = Math.hypot(x, y);
+      if (dist > 40) { x = x/dist*40; y = y/dist*40; }
+      knob.style.left = (35 + x) + 'px';
+      knob.style.top = (35 + y) + 'px';
+      joystick.dx = x / 40;
+      joystick.dy = y / 40;
+    }, {passive: false});
+    joy.addEventListener('touchend', () => {
+      joystick.active = false;
+      joystick.dx = 0; joystick.dy = 0;
+      knob.style.left = '35px';
+      knob.style.top = '35px';
+    });
+
+    document.getElementById('attack').addEventListener('click', () => {
+      enemies.forEach(e => {
+        const dist = Math.hypot(player.x - e.x, player.y - e.y);
+        if (dist < 80 && e.hp > 0) {
+          e.hp -= 10;
+          if (e.hp <= 0) {
+            player.xp += 25;
+            if (player.xp >= 100) { player.level++; player.xp = 0; player.hp = 100; }
+          }
+        }
+      });
+      document.getElementById('hp').textContent = player.hp;
+      document.getElementById('xp').textContent = player.xp;
+      document.getElementById('level').textContent = player.level;
+    });
+
+    setInterval(update, 16);
+    draw();
+
+    window.addEventListener('resize', () => {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    });
+  </script>
+</body>
+</html>
