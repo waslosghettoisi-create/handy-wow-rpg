@@ -3,18 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-  <title>Handy WoW RPG</title>
+  <title>Handy WoW RPG — 3D</title>
   <style>
-    body { margin: 0; background: #1a1a2e; color: white; font-family: system-ui, sans-serif; overflow: hidden; }
-    #game { width: 100vw; height: 100vh; display: block; touch-action: none; }
-    #ui { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.6); padding: 8px; border-radius: 8px; font-size: 14px; }
-    #joystick { position: absolute; bottom: 40px; left: 40px; width: 120px; height: 120px; background: rgba(255,255,255,0.15); border-radius: 50%; }
-    #joystick-knob { position: absolute; width: 50px; height: 50px; background: rgba(255,255,255,0.5); border-radius: 50%; top: 35px; left: 35px; }
-    button { position: absolute; bottom: 50px; right: 30px; padding: 16px 24px; font-size: 18px; background: #e94560; color: white; border: none; border-radius: 12px; }
+    body { margin: 0; background: #0a0a12; color: #eee; font-family: system-ui, sans-serif; overflow: hidden; }
+    #ui { position: absolute; top: 12px; left: 12px; background: rgba(0,0,0,0.65); padding: 10px 14px; border-radius: 10px; font-size: 14px; z-index: 10; }
+    #joystick { position: absolute; bottom: 40px; left: 30px; width: 130px; height: 130px; background: rgba(255,255,255,0.12); border-radius: 50%; z-index: 10; touch-action: none; }
+    #joystick-knob { position: absolute; width: 54px; height: 54px; background: rgba(255,255,255,0.45); border-radius: 50%; top: 38px; left: 38px; }
+    #attack { position: absolute; bottom: 50px; right: 30px; padding: 18px 26px; font-size: 18px; background: #c0392b; color: white; border: none; border-radius: 14px; z-index: 10; }
   </style>
 </head>
 <body>
-  <canvas id="game"></canvas>
   <div id="ui">
     <div>Level: <span id="level">1</span></div>
     <div>HP: <span id="hp">100</span>/100</div>
@@ -23,105 +21,182 @@
   <div id="joystick"><div id="joystick-knob"></div></div>
   <button id="attack">Angriff</button>
 
-  <script>
-    const canvas = document.getElementById('game');
-    const ctx = canvas.getContext('2d');
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
-
-    let player = { x: canvas.width/2, y: canvas.height/2, r: 20, speed: 3, hp: 100, xp: 0, level: 1 };
-    let enemies = [
-      { x: 100, y: 150, r: 15, hp: 30, color: '#c0392b' },
-      { x: canvas.width-100, y: 200, r: 18, hp: 40, color: '#8e44ad' }
-    ];
-    let joystick = { active: false, dx: 0, dy: 0 };
-
-    function draw() {
-      ctx.fillStyle = '#16213e';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      // Player
-      ctx.fillStyle = '#3498db';
-      ctx.beginPath();
-      ctx.arc(player.x, player.y, player.r, 0, Math.PI*2);
-      ctx.fill();
-      ctx.fillStyle = 'white';
-      ctx.font = '12px sans-serif';
-      ctx.fillText('Du', player.x-10, player.y+4);
-
-      // Enemies
-      enemies.forEach(e => {
-        if (e.hp > 0) {
-          ctx.fillStyle = e.color;
-          ctx.beginPath();
-          ctx.arc(e.x, e.y, e.r, 0, Math.PI*2);
-          ctx.fill();
-          ctx.fillStyle = 'white';
-          ctx.font = '10px sans-serif';
-          ctx.fillText(e.hp, e.x-8, e.y+3);
-        }
-      });
-
-      requestAnimationFrame(draw);
-    }
-
-    // Simple movement
-    function update() {
-      if (joystick.active) {
-        player.x += joystick.dx * player.speed;
-        player.y += joystick.dy * player.speed;
-        player.x = Math.max(player.r, Math.min(canvas.width - player.r, player.x));
-        player.y = Math.max(player.r, Math.min(canvas.height - player.r, player.y));
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
       }
     }
+  </script>
 
-    // Joystick touch
+  <script type="module">
+    import * as THREE from 'three';
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1a1a2e);
+    scene.fog = new THREE.Fog(0x1a1a2e, 15, 40);
+
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(8, 12, 8);
+    camera.lookAt(0, 0, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // Lights
+    const ambient = new THREE.AmbientLight(0x404060, 0.6);
+    scene.add(ambient);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(10, 20, 10);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    // Ground
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 40),
+      new THREE.MeshStandardMaterial({ color: 0x2d3436, roughness: 0.9 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    // Player
+    const playerGeo = new THREE.CapsuleGeometry(0.4, 0.8, 4, 8);
+    const playerMat = new THREE.MeshStandardMaterial({ color: 0x3498db });
+    const player = new THREE.Mesh(playerGeo, playerMat);
+    player.position.y = 0.8;
+    player.castShadow = true;
+    scene.add(player);
+
+    // Enemies
+    const enemies = [];
+    function spawnEnemy(x, z) {
+      const geo = new THREE.SphereGeometry(0.45, 16, 16);
+      const mat = new THREE.MeshStandardMaterial({ color: 0xe74c3c });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, 0.45, z);
+      mesh.castShadow = true;
+      mesh.userData = { hp: 40, alive: true };
+      scene.add(mesh);
+      enemies.push(mesh);
+    }
+    spawnEnemy(3, 2);
+    spawnEnemy(-2, 4);
+    spawnEnemy(4, -3);
+
+    // Game state
+    let state = { hp: 100, xp: 0, level: 1 };
+    const ui = {
+      level: document.getElementById('level'),
+      hp: document.getElementById('hp'),
+      xp: document.getElementById('xp')
+    };
+
+    function updateUI() {
+      ui.level.textContent = state.level;
+      ui.hp.textContent = state.hp;
+      ui.xp.textContent = state.xp;
+    }
+
+    // Joystick
     const joy = document.getElementById('joystick');
     const knob = document.getElementById('joystick-knob');
-    joy.addEventListener('touchstart', e => { joystick.active = true; }, {passive: false});
-    joy.addEventListener('touchmove', e => {
-      e.preventDefault();
+    let joyActive = false;
+    let moveDir = new THREE.Vector2();
+
+    function handleTouch(e, isStart) {
+      if (isStart) joyActive = true;
+      if (!e.touches[0]) return;
       const rect = joy.getBoundingClientRect();
       const touch = e.touches[0];
-      let x = touch.clientX - rect.left - 60;
-      let y = touch.clientY - rect.top - 60;
+      let x = touch.clientX - rect.left - 65;
+      let y = touch.clientY - rect.top - 65;
       const dist = Math.hypot(x, y);
-      if (dist > 40) { x = x/dist*40; y = y/dist*40; }
-      knob.style.left = (35 + x) + 'px';
-      knob.style.top = (35 + y) + 'px';
-      joystick.dx = x / 40;
-      joystick.dy = y / 40;
-    }, {passive: false});
+      const max = 45;
+      if (dist > max) {
+        x = (x / dist) * max;
+        y = (y / dist) * max;
+      }
+      knob.style.left = (38 + x) + 'px';
+      knob.style.top = (38 + y) + 'px';
+      moveDir.set(x / max, y / max);
+    }
+
+    joy.addEventListener('touchstart', e => { e.preventDefault(); handleTouch(e, true); }, { passive: false });
+    joy.addEventListener('touchmove', e => { e.preventDefault(); handleTouch(e, false); }, { passive: false });
     joy.addEventListener('touchend', () => {
-      joystick.active = false;
-      joystick.dx = 0; joystick.dy = 0;
-      knob.style.left = '35px';
-      knob.style.top = '35px';
+      joyActive = false;
+      moveDir.set(0, 0);
+      knob.style.left = '38px';
+      knob.style.top = '38px';
     });
 
+    // Attack
     document.getElementById('attack').addEventListener('click', () => {
       enemies.forEach(e => {
-        const dist = Math.hypot(player.x - e.x, player.y - e.y);
-        if (dist < 80 && e.hp > 0) {
-          e.hp -= 10;
-          if (e.hp <= 0) {
-            player.xp += 25;
-            if (player.xp >= 100) { player.level++; player.xp = 0; player.hp = 100; }
+        if (!e.userData.alive) return;
+        const dist = player.position.distanceTo(e.position);
+        if (dist < 2.2) {
+          e.userData.hp -= 15;
+          e.material.color.setHex(0xf39c12);
+          setTimeout(() => e.material.color.setHex(0xe74c3c), 100);
+          if (e.userData.hp <= 0) {
+            e.userData.alive = false;
+            e.visible = false;
+            state.xp += 30;
+            if (state.xp >= 100) {
+              state.level++;
+              state.xp = 0;
+              state.hp = Math.min(100, state.hp + 30);
+            }
+            updateUI();
           }
         }
       });
-      document.getElementById('hp').textContent = player.hp;
-      document.getElementById('xp').textContent = player.xp;
-      document.getElementById('level').textContent = player.level;
     });
 
-    setInterval(update, 16);
-    draw();
+    // Animation loop
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+
+      if (joyActive) {
+        const speed = 4;
+        const forward = new THREE.Vector3(-moveDir.y, 0, -moveDir.x).normalize();
+        player.position.addScaledVector(forward, speed * dt);
+
+        // Camera follow
+        camera.position.x = player.position.x + 8;
+        camera.position.z = player.position.z + 8;
+        camera.lookAt(player.position);
+      }
+
+      // Simple enemy AI
+      enemies.forEach(e => {
+        if (!e.userData.alive) return;
+        const dir = player.position.clone().sub(e.position).normalize();
+        e.position.addScaledVector(dir, 1.2 * dt);
+        if (e.position.distanceTo(player.position) < 0.9) {
+          state.hp = Math.max(0, state.hp - 8 * dt);
+          updateUI();
+        }
+      });
+
+      renderer.render(scene, camera);
+    }
+    animate();
 
     window.addEventListener('resize', () => {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
     });
+
+    updateUI();
   </script>
 </body>
 </html>
