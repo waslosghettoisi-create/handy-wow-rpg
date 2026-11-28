@@ -31,6 +31,8 @@ namespace Eternia.UI
         public GameObject inventoryPanel;
         [Tooltip("Taste zum Öffnen/Schließen des Inventars (mobil: unten rechts)")]
         public Button inventoryButton;
+        [Tooltip("Taste zum Öffnen der Dungeon-Auswahl")]
+        public Button dungeonButton;
         public TMP_Text toastLabel;
 
         [Header("Fähigkeiten")]
@@ -63,6 +65,15 @@ namespace Eternia.UI
                 inventoryButton.onClick.AddListener(() =>
                 {
                     if (InventoryPanel.Instance != null) InventoryPanel.Instance.Toggle();
+                });
+
+            // Dungeon-Modul anbinden: Clients + UI-Objekte notfalls selbst erzeugen,
+            // damit das System ohne Szenen-Verdrahtung funktioniert (und nichts "fehlt").
+            EnsureDungeonModule();
+            if (dungeonButton != null)
+                dungeonButton.onClick.AddListener(() =>
+                {
+                    if (Dungeons.UI.DungeonPanel.Instance != null) Dungeons.UI.DungeonPanel.Instance.Toggle();
                 });
         }
 
@@ -129,6 +140,23 @@ namespace Eternia.UI
         {
             if (questText) questText.text = $"{q.quest}: {q.count}/{q.goal}" + (q.done ? " ✔" : "");
             if (q.done) Toast("Quest erfüllt – kehre zu Mira zurück");
+        }
+
+        /// <summary>
+        /// Erzeugt DungeonClient/BossHud/DungeonResultScreen, wenn sie nicht in der
+        /// Szene liegen. DungeonPanel wird nur erzeugt, wenn ein Prefab/Felder fehlen —
+        /// ohne UI-Referenzen bleibt es harmlos (es zeigt dann nichts an).
+        /// </summary>
+        void EnsureDungeonModule()
+        {
+            if (Dungeons.DungeonClient.Instance == null)
+                gameObject.AddComponent<Dungeons.DungeonClient>();
+            if (Dungeons.UI.BossHud.Instance == null)
+                gameObject.AddComponent<Dungeons.UI.BossHud>();
+            if (Dungeons.UI.DungeonResultScreen.Instance == null)
+                gameObject.AddComponent<Dungeons.UI.DungeonResultScreen>();
+            if (Dungeons.UI.DungeonPanel.Instance == null)
+                gameObject.AddComponent<Dungeons.UI.DungeonPanel>();
         }
 
         public void ToggleInventory()

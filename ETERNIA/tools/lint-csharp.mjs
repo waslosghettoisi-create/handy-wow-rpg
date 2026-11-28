@@ -131,22 +131,43 @@ const KNOWN_UNITY_OR_SDK = new Set([
 ]);
 
 for (const { file, code } of sources) {
-  // nur explizit qualifizierte Eternia-Referenzen: "Eternia.X.Y" und "using Eternia.X" + Typname
-  const nsRoots = new Set([...namespaces].map(n => n.split('.')[1]));
+  /*
+   * Qualifizierte Eternia-Referenzen auflösen.
+   * Korrekt ist ein Präfix-Scan, nicht "letztes Segment = Typname":
+   *   Eternia.UI.HudController.Instance.Toast
+   *     → Namespace Eternia.UI (existiert) · Typ HudController (deklariert)
+   *     → Instance.Toast sind Mitglieder, keine Typen.
+   *   Eternia.Dungeons.UI
+   *     → Namespace Eternia.Dungeons.UI (existiert) → fertig.
+   * Frühere Fassung meldete hier fälschlich "unbekannter Typ 'Instance'/'UI'".
+   */
+  const firstSept = new Map();   // erstes Segment -> Set der vollen Namespaces
+  for (const ns of namespaces) {
+    const parts = ns.split('.');
+    const head = parts[1];
+    if (!firstSept.has(head)) firstSept.set(head, new Set());
+    firstSept.get(head).add(parts.slice(1).join('.'));
+  }
   for (const m of code.matchAll(/\bEternia\.([A-Za-z0-9_.]+)/g)) {
-    const parts = m[1].split('.');
-    const first = parts[0];
-    // "Eternia.Net" ist ein Namespace, wenn es einen solchen gibt
-    if (nsRoots.has(first)) {
-      if (parts.length > 1) {
-        const typeName = parts[parts.length - 1];
-        if (!declaredTypes.has(typeName) && !KNOWN_UNITY_OR_SDK.has(typeName))
-          errors.push(`${file}: unbekannter Typ 'Eternia.${m[1]}'`);
-      }
-      continue;
+    const segments = m[1].split('.');
+    const head = segments[0];
+
+    // 1) Ist der gesamte Pfad ein Namespace?
+    const nsSet = firstSept.get(head);
+    if (nsSet && nsSet.has(segments.join('.'))) continue;
+
+    // 2) Längstes Namespace-Präfix finden, danach muss ein Typ kommen
+    let consumed = 0;
+    for (let take = segments.length; take >= 1; take--) {
+      if (nsSet && nsSet.has(segments.slice(0, take).join('.'))) { consumed = take; break; }
     }
-    if (!declaredTypes.has(first) && !KNOWN_UNITY_OR_SDK.has(first)) {
-      errors.push(`${file}: Referenz auf unbekannten Typ '${first}' (Eternia.${m[1]})`);
+    const typeName = segments[consumed];
+    if (!typeName) continue;
+
+    if (!declaredTypes.has(typeName) && !KNOWN_UNITY_OR_SDK.has(typeName)) {
+      // Der Typ könnte in einem zur Laufzeit ergänzten SDK liegen — dann nur melden,
+      // wenn auch kein Mitgliedsname des Pfads als Typ existiert.
+      errors.push(`${file}: unbekannter Typ 'Eternia.${m[1]}'`);
     }
   }
 }

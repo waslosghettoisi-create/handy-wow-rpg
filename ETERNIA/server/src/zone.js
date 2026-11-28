@@ -124,6 +124,7 @@ export class ZoneServer {
     this.boss = null;
     this.tick = 0;
     this.eventLog = [];           // kurzer Ereignisverlauf (Debug/Anti-Cheat-Nachvollziehbarkeit)
+    this.instances = null;        // wird von server.js gesetzt (DungeonManager)
     this.initSpawns();
   }
 
@@ -165,6 +166,30 @@ export class ZoneServer {
   }
 
   getPlayer(id) { return this.players.get(id); }
+
+  /** Suche per Charakter-ID (Instanzen rechnen mit Char-IDs, nicht Player-IDs). */
+  findPlayerByCharacterId(charId) {
+    for (const p of this.players.values()) if (p.characterId === charId) return p;
+    return null;
+  }
+
+  /** Rüstungsminderung als eigene Methode, damit Instanzen sie mitbenutzen. */
+  mitigateFor(player, rawDamage, armorOverride = null) {
+    const armor = armorOverride === null ? player.stats.arm : armorOverride;
+    return mitigate(rawDamage, armor);
+  }
+
+  /** Ereignis an alle Mitglieder EINER Instanz. */
+  emitToInstance(inst, event) {
+    this.eventLog.push(event);
+    if (this.eventLog.length > 400) this.eventLog.shift();
+    for (const charId of inst.members.keys()) {
+      const p = this.findPlayerByCharacterId(charId);
+      if (p) this.send(p, event);
+    }
+  }
+
+  sendToPlayer(player, event) { this.send(player, event); }
 
   /** Vollständiger Snapshot für einen Spieler (Weltzustand + eigener Charakter) */
   sendSnapshot(player) {
@@ -247,7 +272,7 @@ export class ZoneServer {
     // Nächsten Gegner ins Visier nehmen (Prototyp: aimAtNearest)
     let target = null, best = 4.6;
     for (const e of this.enemies.values()) {
-      if (e.dead) continue;
+      if (e.dead || !this.canTarget(player, e)) continue;
       const d = Math.hypot(e.x - player.x, e.z - player.z);
       if (d < best) { best = d; target = e; }
     }
@@ -255,7 +280,7 @@ export class ZoneServer {
 
     const hits = [];
     for (const e of this.enemies.values()) {
-      if (e.dead) continue;
+      if (e.dead || !this.canTarget(player, e)) continue;
       const d = Math.hypot(e.x - player.x, e.z - player.z);
       if (d > range + 0.45) continue;
       const a = Math.atan2(e.x - player.x, e.z - player.z);
@@ -276,6 +301,12 @@ export class ZoneServer {
     if (player.cooldowns[slot] > 0) return { ok: false, reason: 'cooldown', left: player.cooldowns[slot] };
     if (player.mp < skill.cost) return { ok: false, reason: 'mana' };
     if (player.castLock > 0) return { ok: false, reason: 'casting' };
+    if (player.stun > 0) { player.stun = Math.max(0, player.stun); return { ok: false, reason: 'stunned' }; }
+    if (player.silenced) { player.silenced = false; return { ok: false, reason: 'silenced' }; }
+    if (player.instanceId && this.instances) {
+      const inst = this.instances.get(player.instanceId);
+      if (inst && inst.isSilenced(player)) return { ok: false, reason: 'silenced' };
+    }
 
     player.mp -= skill.cost;
     player.cooldowns[slot] = skill.cd;
@@ -283,7 +314,7 @@ export class ZoneServer {
 
     const result = { skill: skill.id, effects: [] };
     const near = (radius) => [...this.enemies.values()].filter(e =>
-      !e.dead && Math.hypot(e.x - player.x, e.z - player.z) <= radius);
+      !e.dead && this.canTarget(player, e) && Math.hypot(e.x - player.x, e.z - player.z) <= radius);
 
     switch (skill.id) {
       case 'whirlwind': {
@@ -296,7 +327,7 @@ export class ZoneServer {
         player.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, player.x + fwdX * 3.4));
         player.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, player.z + fwdZ * 3.4));
         result.dash = { fromX: startX, fromZ: startZ, toX: player.x, toZ: player.z };
-        for (const e of [...this.enemies.values()].filter(e2 => !e2.dead &&
+        for (const e of [...this.enemies.values()].filter(e2 => !e2.dead && this.canTarget(player, e2) &&
           Math.hypot(e2.x - player.x, e2.z - player.z) <= 3.0)) {
           result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 1.5, { stun: 1.4 }));
         }
@@ -315,7 +346,7 @@ export class ZoneServer {
         if (target) {
           result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 2.6, { burn: 1 }));
           for (const e of [...this.enemies.values()]) {
-            if (e.dead || e === target) continue;
+            if (e.dead || e === target || !this.canTarget(player, e)) continue;
             if (Math.hypot(e.x - target.x, e.z - target.z) <= 2.2) {
               result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 1.3, { burn: 1 }));
             }
@@ -342,7 +373,7 @@ export class ZoneServer {
           const a = player.facing + i * 0.22;
           const dirX = Math.sin(a), dirZ = Math.cos(a);
           for (const e of [...this.enemies.values()]) {
-            if (e.dead) continue;
+            if (e.dead || !this.canTarget(player, e)) continue;
             const relX = e.x - player.x, relZ = e.z - player.z;
             const along = relX * dirX + relZ * dirZ;
             if (along <= 0 || along > 9) continue;
@@ -383,10 +414,23 @@ export class ZoneServer {
     return { ok: true, ...result };
   }
 
+  /**
+   * Darf dieser Spieler diesen Gegner überhaupt angreifen?
+   * Hauptwelt-Spieler treffen nur Hauptwelt-Gegner, Instanz-Spieler nur ihre Instanz.
+   * (Verhindert Cross-Targeting über gemeinsame Gegner-IDs.)
+   */
+  canTarget(player, enemy) {
+    if (!enemy) return false;
+    const instId = player.instanceId || null;
+    const enemyInst = enemy.instanceId || null;
+    return instId === enemyInst;
+  }
+
   nearestEnemy(player, maxDist) {
     let target = null, best = maxDist;
     for (const e of this.enemies.values()) {
       if (e.dead) continue;
+      if (!this.canTarget(player, e)) continue;
       const d = Math.hypot(e.x - player.x, e.z - player.z);
       if (d < best) { best = d; target = e; }
     }
@@ -395,7 +439,8 @@ export class ZoneServer {
 
   /** Schaden an Gegner – einzige Stelle, an der Gegner-HP sinken */
   damageEnemy(player, enemy, baseDmg, opts = {}) {
-    if (enemy.dead) return null;
+    if (!enemy || enemy.dead) return null;
+    if (!this.canTarget(player, enemy)) return null;   // Instanz-Isolation
     const crit = Math.random() < player.stats.crit;
     const buffMult = (player.buff && player.buff.time > 0) ? player.buff.dmgMult : 1;
     const dmg = rollDamage(baseDmg, crit, buffMult);
@@ -415,6 +460,16 @@ export class ZoneServer {
     if (enemy.dead) return;
     enemy.dead = true;
     enemy.hp = 0;
+
+    // ---- Dungeon-Gegner: Belohnungen macht ausschließlich die Instanz ----
+    if (enemy.instance) {
+      const inst = enemy.instance;
+      // Aus dem Welt-Zielindex entfernen, sobald tot (Kampf-Loop filtert ohnehin)
+      try { inst.onEnemyKilled(player, enemy); }
+      catch (e) { this.emitTo(player, { t: 'dungeon_error', error: e.message }); }
+      return;
+    }
+
     const def = enemy.def;
 
     const xp = Math.round(def.xp);
@@ -845,6 +900,7 @@ export class ZoneServer {
     this.tickPlayers(dt, now);
     this.tickEnemies(dt);
     this.tickSpawns(dt);
+    if (this.instances && typeof this.instances.tick === 'function') this.instances.tick(dt);
   }
 
   tickPlayers(dt, now) {
@@ -867,10 +923,12 @@ export class ZoneServer {
   }
 
   tickEnemies(dt) {
-    const targets = [...this.players.values()].filter(p => !p.dead);
+    // Nur Spieler, die sich gerade NICHT in einer Instanz befinden
+    const targets = [...this.players.values()].filter(p => !p.dead && !p.instanceId);
 
     for (const e of this.enemies.values()) {
       if (e.dead) continue;
+      if (e.instance) continue;      // Instanz-Gegner simuliert die Instanz selbst
       const def = e.def;
 
       // Status-Effekte

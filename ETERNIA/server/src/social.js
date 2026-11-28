@@ -8,6 +8,18 @@ export class SocialHub {
     this.groups = new Map();     // groupId -> { id, leaderId, members:Set }
     this.friends = new Map();    // characterId -> Set<characterId>
     this.groupSeq = 1;
+    this.dungeonQueue = null;    // DungeonManager (wird gesetzt, damit Gruppen gekoppelt sind)
+    this.onGroupChanged = null;  // (group) => void — Server informiert Clients
+  }
+
+  /** Dungeon-Kopplung nachrüsten (Gruppen → Instanzmitglieder). */
+  bindDungeons(manager, onGroupChanged = null) {
+    this.dungeonQueue = manager;
+    if (onGroupChanged) this.onGroupChanged = onGroupChanged;
+  }
+
+  notify(group) {
+    if (this.onGroupChanged && group) this.onGroupChanged(group);
   }
 
   /* ---------- Gruppen ---------- */
@@ -30,6 +42,27 @@ export class SocialHub {
     if (g.members.has(targetId)) return { ok: false, reason: 'already_member' };
     if (this.getGroupOf(targetId)) return { ok: false, reason: 'target_in_group' };
     g.members.add(targetId);
+    // Läuft die Gruppe in einer Dungeon-Instanz, wird das neue Mitglied dort aufgenommen
+    if (this.dungeonQueue) {
+      const inst = this.dungeonQueue.instanceOfCharacter(leaderId);
+      if (inst) {
+        const player = this.dungeonQueue.world.findPlayerByCharacterId(targetId);
+        if (player) {
+          const res = this.dungeonQueue.join(inst.id, player);
+          if (!res.ok) {
+            g.members.delete(targetId);
+            return { ok: false, reason: res.reason, required: res.required };
+          }
+        } else {
+          inst.members.set(targetId, {
+            charId: targetId, name: targetId, cls: 'warrior', level: 1,
+            role: 'dps', ready: false, online: false, placeholder: true
+          });
+          this.dungeonQueue.byCharacter.set(targetId, inst.id);
+        }
+      }
+    }
+    this.notify(g);
     return { ok: true, group: g };
   }
 
@@ -37,8 +70,13 @@ export class SocialHub {
     const g = this.getGroupOf(charId);
     if (!g) return null;
     g.members.delete(charId);
+    if (this.dungeonQueue) {
+      const inst = this.dungeonQueue.instanceOfCharacter(charId);
+      if (inst) this.dungeonQueue.removeMember(inst.id, charId);
+    }
     if (g.members.size === 0) this.groups.delete(g.id);
     else if (g.leaderId === charId) g.leaderId = [...g.members][0];
+    this.notify(g);
     return g;
   }
 

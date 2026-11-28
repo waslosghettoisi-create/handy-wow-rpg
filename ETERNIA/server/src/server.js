@@ -18,6 +18,8 @@ import { ZoneServer, Player } from './zone.js';
 import { CLASSES, TICK_MS, xpNeeded } from './config.js';
 import { inventoryView } from './inventory.js';
 import { SocialHub, ChatGuard } from './social.js';
+import { DungeonManager } from './dungeons/instances.js';
+import { DUNGEONS, DIFFICULTIES, dungeonListEntry, DUNGEON_ORDER, DIFFICULTY_ORDER } from './dungeons/definitions.js';
 
 export function createGameServer({ store, port = 0, host = '0.0.0.0', saveIntervalMs = 5000, log = () => {}, httpServer = null, path: wsPath = null, onEvent = null }) {
   const wss = httpServer
@@ -35,8 +37,26 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   });
   const social = new SocialHub();
   const chatGuard = new ChatGuard();
+  const dungeons = new DungeonManager({ world: zone, store, log });
+  // Die Zone bekommt den Manager (Map + Tick + Suche), damit canTarget() und
+  // die Instanz-Simulation an einer Stelle liegen.
+  zone.instances = dungeons;
   const sessions = new Map();   // playerId -> { ws, player, accountId }
   const sockets = new Set();
+
+  // Gruppen-Änderungen an alle Mitglieder melden (Server-Sicht, nicht Client-Sicht)
+  social.bindDungeons(dungeons, group => {
+    for (const s of sessions.values()) {
+      if (s.player && group.members.has(s.player.characterId)) {
+        send(s.ws, {
+          t: 'group_update',
+          members: [...group.members].map(cid => characterName(cid)),
+          leader: characterName(group.leaderId),
+          isLeader: s.player.characterId === group.leaderId
+        });
+      }
+    }
+  });
 
   let seq = 0;
   function send(ws, msg) {
@@ -95,7 +115,8 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         cooldowns: s.player.cooldowns, buff: s.player.buff, inCombat: s.player.inCombat,
         dead: s.player.dead,
         // Für die Inventar-Anzeige: Klassen-ID (Vorschau) und Postfach-Füllstand
-        cls: s.player.cls, mailboxCount: s.player.mailbox.length
+        cls: s.player.cls, mailboxCount: s.player.mailbox.length,
+        instanceId: s.player.instanceId || null
       });
     }
   }, TICK_MS);
@@ -103,7 +124,13 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   /* ---------- Spielstand sichern ---------- */
   const saveTimer = setInterval(() => {
     for (const s of sessions.values()) if (s.player && s.player.settleDirty) persistPlayer(s.player);
+    if (dungeons.instances.size) dungeons.persistAll();
   }, saveIntervalMs);
+
+  // Nach Serverstart: laufende Instanzen wiederherstellen (Fortschritt überlebt Neustart)
+  let restoredInstances = 0;
+  try { restoredInstances = dungeons.restoreAll().restored; }
+  catch (e) { log('dungeon_restore_failed', e.message); }
 
   /* ---------- Verbindung ---------- */
   wss.on('connection', (ws, req) => {
@@ -127,7 +154,15 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
       const player = s.player;
       persistPlayer(player);
       // Gruppe verlassen, bevor der Spieler die Zone verlässt
-      const group = social.leaveGroup(player.characterId);
+      // Dungeon: Mitglied bleibt in der Instanz (Fortschritt), wird nur offline markiert.
+      // Ein endgültiger Ausstieg erfolgt bewusst über dungeon_leave/group_leave.
+      const inst = dungeons.instanceOfCharacter(player.characterId);
+      if (inst) {
+        const member = inst.members.get(player.characterId);
+        if (member) member.online = false;
+        dungeons.persist(inst);
+      }
+      const group = social.getGroupOf(player.characterId);
       if (group) notifyGroup(group, { t: 'group_update', members: [...group.members] });
       zone.removePlayer(player);
       sessions.delete(player.id);
@@ -211,7 +246,26 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         meta.player = player;
         sessions.set(player.id, { ws, player, accountId: meta.account.id });
         zone.addPlayer(player);
-        return send(ws, { t: 'entered_world', zone: zone.zoneId, you: zone.selfView(player) });
+
+        // Offene Dungeon-Belohnungen auszahlen (Charakter war beim Abschluss offline)
+        const pending = store.pendingDungeonRewards(char.id);
+        for (const r of pending) {
+          zone.gainXp(player, r.xp);
+          player.gold += r.gold;
+          store.clearPendingDungeonReward(r.id);
+        }
+        if (pending.length) player.settleDirty = true;
+
+        // Reconnect in eine laufende Instanz (Fortschritt bleibt erhalten)
+        let instanceView = null;
+        const rejoin = dungeons.rejoin(player.characterId);
+        if (rejoin.ok) instanceView = rejoin.instance.view();
+
+        return send(ws, {
+          t: 'entered_world', zone: zone.zoneId, you: zone.selfView(player),
+          pendingRewards: pending.length,
+          instance: instanceView
+        });
       }
 
       /* --- Spielaktionen --- */
@@ -402,6 +456,170 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         return send(ws, { t: 'group_update', members: [] });
       }
 
+
+      /* ================= DUNGEONS ================= */
+
+      case 'dungeon_list': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, {
+          t: 'dungeon_list',
+          dungeons: DUNGEON_ORDER.map(id => dungeonListEntry(DUNGEONS[id])),
+          difficulties: DIFFICULTY_ORDER.map(id => ({
+            id, name: DIFFICULTIES[id].name, minLevel: DIFFICULTIES[id].minLevel,
+            description: DIFFICULTIES[id].description, color: DIFFICULTIES[id].color,
+            lootMult: DIFFICULTIES[id].lootMult
+          })),
+          progress: store.dungeonProgress(p.characterId),
+          yourLevel: p.level
+        });
+      }
+
+      case 'dungeon_create': {
+        const p = requirePlayer(ws); if (!p) return;
+        const dungeonId = String(msg.dungeon || '');
+        const difficulty = String(msg.difficulty || 'normal');
+        const def = DUNGEONS[dungeonId];
+        if (!def) return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'unknown_dungeon' });
+        if (!DIFFICULTIES[difficulty]) return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'unknown_difficulty' });
+        if (p.level < def.minLevel) return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'level_too_low', required: def.minLevel, level: p.level });
+        if (p.level < DIFFICULTIES[difficulty].minLevel) return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'difficulty_too_low', required: DIFFICULTIES[difficulty].minLevel, level: p.level });
+        if (dungeons.instanceOfCharacter(p.characterId)) {
+          return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'already_in_instance' });
+        }
+
+        const created = dungeons.create({ dungeonId, difficulty, leaderCharId: p.characterId });
+        if (!created.ok) return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: created.reason });
+        const inst = created.instance;
+
+        // Gruppenmitglieder (Online) automatisch mitnehmen — ohne Gruppe: Einzelspieler-Instanz
+        const group = social.getGroupOf(p.characterId);
+        const groupIds = group ? [...group.members] : [p.characterId];
+        const joined = [];
+        for (const charId of groupIds) {
+          const member = charId === p.characterId ? p : zone.findPlayerByCharacterId(charId);
+          if (!member) continue;
+          const res = dungeons.join(inst.id, member);
+          if (res.ok) joined.push(charId);
+          else if (charId === p.characterId) {
+            dungeons.destroy(inst.id, 'join_failed');
+            return send(ws, reject('dungeon_create', res));
+          }
+        }
+        if (!def.groupSizes.includes(joined.length) && !def.groupSizes.includes(1)) {
+          // Gruppengröße nicht erlaubt (z. B. 4 Spieler in einer 1/2/3/5-Instanz) → abbrechen
+          for (const charId of joined) dungeons.removeMember(inst.id, charId);
+          return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'invalid_group_size', required: def.groupSizes });
+        }
+
+        dungeons.persist(inst);
+        return send(ws, { t: 'dungeon_created', instance: inst.view(), you: zone.selfView(p) });
+      }
+
+      case 'dungeon_info': {
+        const p = requirePlayer(ws); if (!p) return;
+        const inst = dungeons.get(String(msg.instanceId || '')) || dungeons.instanceOfCharacter(p.characterId);
+        if (!inst) return send(ws, { t: 'action_rejected', action: 'dungeon_info', reason: 'unknown_instance' });
+        return send(ws, { t: 'dungeon_info', instance: inst.view() });
+      }
+
+      case 'dungeon_ready': {
+        const p = requirePlayer(ws); if (!p) return;
+        const inst = dungeons.instanceOfCharacter(p.characterId);
+        if (!inst) return send(ws, { t: 'action_rejected', action: 'dungeon_ready', reason: 'no_instance' });
+        const res = inst.setReady(p.characterId, msg.ready !== false);
+        if (!res.ok) return send(ws, reject('dungeon_ready', res));
+        return send(ws, { t: 'dungeon_info', instance: inst.view() });
+      }
+
+      case 'dungeon_start': {
+        const p = requirePlayer(ws); if (!p) return;
+        const inst = dungeons.instanceOfCharacter(p.characterId);
+        if (!inst) return send(ws, { t: 'action_rejected', action: 'dungeon_start', reason: 'no_instance' });
+        if (inst.leaderCharId !== p.characterId) {
+          return send(ws, { t: 'action_rejected', action: 'dungeon_start', reason: 'not_leader' });
+        }
+        const res = inst.start();
+        if (!res.ok) return send(ws, reject('dungeon_start', res));
+        dungeons.persist(inst);
+        return send(ws, { t: 'dungeon_info', instance: inst.view() });
+      }
+
+      case 'dungeon_leave': {
+        const p = requirePlayer(ws); if (!p) return;
+        const inst = dungeons.instanceOfCharacter(p.characterId);
+        if (!inst) return send(ws, { t: 'action_rejected', action: 'dungeon_leave', reason: 'no_instance' });
+        dungeons.removeMember(inst.id, p.characterId);
+        social.leaveGroup(p.characterId);
+        return send(ws, { t: 'dungeon_left', instanceId: inst.id, you: zone.selfView(p) });
+      }
+
+      case 'dungeon_abandon': {
+        const p = requirePlayer(ws); if (!p) return;
+        const inst = dungeons.instanceOfCharacter(p.characterId);
+        if (!inst) return send(ws, { t: 'action_rejected', action: 'dungeon_abandon', reason: 'no_instance' });
+        if (inst.leaderCharId !== p.characterId) {
+          return send(ws, { t: 'action_rejected', action: 'dungeon_abandon', reason: 'not_leader' });
+        }
+        const id = inst.id;
+        for (const charId of [...inst.members.keys()]) {
+          const mp = zone.findPlayerByCharacterId(charId);
+          if (mp) { mp.instanceId = null; mp.x = 2; mp.z = 8; }
+          dungeons.byCharacter.delete(charId);
+        }
+        inst.emit({ t: 'dungeon_abandoned', instanceId: id });
+        dungeons.destroy(id, 'abandoned');
+        return send(ws, { t: 'dungeon_left', instanceId: id, abandoned: true, you: zone.selfView(p) });
+      }
+
+      /* ---------- Gruppen-Suche / Matchmaking ---------- */
+
+      case 'dungeon_lfg': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = dungeons.lobbyEntry({
+          dungeonId: String(msg.dungeon || ''), difficulty: String(msg.difficulty || 'normal'),
+          charId: p.characterId, name: p.name, cls: p.cls, level: p.level
+        });
+        if (!res.ok) return send(ws, { t: 'action_rejected', action: 'dungeon_lfg', reason: res.reason, required: res.required });
+        broadcast({ t: 'dungeon_lfg_update', lobbies: dungeons.lobbyList() });
+        return;
+      }
+
+      case 'dungeon_lfg_leave': {
+        const p = requirePlayer(ws); if (!p) return;
+        dungeons.lobbyRemove(p.characterId);
+        broadcast({ t: 'dungeon_lfg_update', lobbies: dungeons.lobbyList() });
+        return;
+      }
+
+      case 'dungeon_lfg_list': {
+        requirePlayer(ws);
+        return send(ws, { t: 'dungeon_lfg_update', lobbies: dungeons.lobbyList() });
+      }
+
+      case 'dungeon_automatch': {
+        const p = requirePlayer(ws); if (!p) return;
+        const dungeonId = String(msg.dungeon || '');
+        const difficulty = String(msg.difficulty || 'normal');
+        // Spieler selbst in die Warteliste, falls nicht vorhanden
+        dungeons.lobbyEntry({ dungeonId, difficulty, charId: p.characterId, name: p.name, cls: p.cls, level: p.level });
+        const res = dungeons.autoMatch({ dungeonId, difficulty });
+        if (!res.ok) return send(ws, { t: 'action_rejected', action: 'dungeon_automatch', reason: res.reason });
+        const inst = res.instance;
+        for (const charId of inst.members.keys()) {
+          const mp = zone.findPlayerByCharacterId(charId);
+          if (!mp) continue;
+          dungeons.instanceOfCharacter(charId);
+          sendToPlayer(mp, { t: 'dungeon_created', instance: inst.view(), matched: true });
+        }
+        broadcast({ t: 'dungeon_lfg_update', lobbies: dungeons.lobbyList() });
+        return;
+      }
+
+      case 'dungeon_progress': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'dungeon_progress', progress: store.dungeonProgress(p.characterId) });
+      }
+
       case 'friend_add': {
         const p = requirePlayer(ws); if (!p) return;
         const target = findPlayerByName(msg.name);
@@ -440,7 +658,9 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     wss,
     zone,
     social,
+    dungeons,
     store,
+    restoredInstances,
     port: () => wss.address().port,
     stats: () => ({
       zone: zone.zoneId,
@@ -455,6 +675,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     async close() {
       clearInterval(tickTimer);
       clearInterval(saveTimer);
+      try { dungeons.persistAll(); } catch { /* egal */ }
       for (const s of sessions.values()) if (s.player) persistPlayer(s.player);
       for (const ws of sockets) try { ws.close(); } catch { /* egal */ }
       await new Promise(res => wss.close(res));

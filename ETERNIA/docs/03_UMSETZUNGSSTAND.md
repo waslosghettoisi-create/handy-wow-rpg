@@ -88,12 +88,26 @@ erzeugt. Unity ist beim Einlesen meist tolerant, kann aber Felder ergänzen oder
 Der Weg mit dem geringsten Risiko: Projekt öffnen → Warnungen akzeptieren → Szenen einmal speichern.
 Wenn das nicht klappt, sind die Szenen in 10 Minuten im Editor neu angelegt (Anleitung im Build-Doc).
 
+## 2b. Dungeon-System (Zyklus 3)
+
+| Baustein | Status |
+|---|---|
+| `server/src/dungeons/definitions.js` | ✅ 5 Dungeons, 4 Schwierigkeiten, 16 Gegner, 5 Bosse, Fallen |
+| `server/src/dungeons/scaling.js` | ✅ Schwierigkeit × Gruppengröße → Werte, getestet |
+| `server/src/dungeons/bosses.js` | ✅ 10 Muster-Module, Phasen, Enrage, Vorwarnungen |
+| `server/src/dungeons/instances.js` | ✅ Instanzen, Fortschritt, Loot, Wipe-Reset, Manager, Lobby |
+| `server/src/{server,zone,store,social}.js` | ✅ 9 neue Nachrichten, Instanz-Isolation, 3 Tabellen, Gruppen-Kopplung |
+| `server/tests/dungeon-tests.js` | ✅ **55/55 grün** (echte WebSocket-E2E enthalten) |
+| `Scripts/Dungeons/*.cs` | ⚠️ unkompiliert: DTOs, Client, 8 UI-Komponenten |
+| `tools/dungeon-protocol-tests.mjs` | ✅ 8/8 (Server-Ereignisse ↔ C#-Empfänger) |
+| Dungeon-3D-Assets | ❌ nicht vorhanden (keine Art-Assets in dieser Umgebung) |
+
 ## 3. Bewusst NICHT gebaut (keine Fake-Funktionen)
 
 - Kein Charaktereditor, keine 8 Klassen (3 implementiert), keine Talentbäume
 - Keine Dungeons/Raids/PvP/Auktionshaus/Berufe — Roadmap-Stufen 5–6
 - Keine Gildenverwaltung im Client (DB-Tabellen + Server-Grundgerüst vorhanden)
-- Kein Matchmaking
+- ~~Kein Matchmaking~~ → einfache Gruppensuche + Auto-Zuweisung vorhanden (kein Skill-/Rollen-Matchmaking)
 - Keine Item-Icons (keine Art-Assets vorhanden, `IconLibrary` nutzt sichtbaren Platzhalter)
 - Keine Monetarisierung/IAP (erst nach Store-Setup sinnvoll)
 - Keine Client-Prediction (nur Server-Korrektur; Gerüst beschrieben)

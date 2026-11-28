@@ -81,12 +81,27 @@ Für Produktion: TLS-Terminator (Caddy/nginx) davor, `systemd`-Unit, `pg_dump`-B
 - **Logs**: strukturiert über `log(kind, msg)`; Audit-Tabelle in der DB.
 - **Sicherheit im Betrieb**: TLS, Token-TTL 7 Tage, Bans über `accounts.banned`, Rate-Limits.
 
+## Dungeon-Protokoll (Zyklus 3)
+
+Neun Client-Nachrichten (`dungeon_list`, `dungeon_create`, `dungeon_info`, `dungeon_ready`,
+`dungeon_start`, `dungeon_leave`, `dungeon_abandon`, `dungeon_progress`, `dungeon_lfg*`,
+`dungeon_automatch`) und 29 Server-Ereignisse. Vollständige Liste mit Feldbedeutung:
+`docs/07_DUNGEONS_UND_INSTANZEN.md`, Abschnitt 7.
+
+Server-Regeln, die nur der Server kennt:
+- Instanz-Isolation: `canTarget()` vergleicht `player.instanceId` mit `enemy.instanceId`.
+- Nur der Leader darf starten und abbrechen.
+- Belohnungen: genau einmal pro Instanz und Charakter (`dungeon_rewards`-Primärschlüssel),
+  zusätzlich `rewarded`-Register pro Gegner.
+- Disconnect behält die Mitgliedschaft (Fortschritt), erst `dungeon_leave`/`group_leave`
+  entfernt sie.
+
 ## Bekannte Lücken
 
 1. Kein `health`-Endpunkt, kein Metrik-Export.
 2. Nur WebSocket (TCP). Für kompetitives PvP ist UDP/ENet nötig (Phase 6).
 3. Keine Client-Prediction → bei 100 ms Latenz fühlt sich Bewegung leicht verzögert an.
-4. Kein Instanz-/Dungeon-System (nur Interface-Platz im Kopf, nicht im Code).
+
 5. Kein Handels-/Auktionshaus-Endpunkt.
 6. Postfach hat keine Obergrenze (wächst unbegrenzt) — Deckel z. B. 200 Einträge vorgesehen.
 7. Gruppenloot-Reichweite ist fest 40 m (keine Zonen-/Instanzlogik).

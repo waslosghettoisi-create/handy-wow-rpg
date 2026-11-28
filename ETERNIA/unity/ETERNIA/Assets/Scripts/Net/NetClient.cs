@@ -64,6 +64,15 @@ namespace Eternia.Net
 
         /// <summary>Letzte bekannte Inventarsicht (auch nach Reconnect nutzbar).</summary>
         public Data.InventoryView LastInventory { get; private set; }
+
+        /// <summary>
+        /// Roh-Nachrichten für eigene Module (z. B. Dungeon-System): Typ + JSON.
+        /// Module parsen selbst, der NetClient bleibt schlank und stabil.
+        /// </summary>
+        public event Action<string, string> OnRawDungeonMessage;
+
+        /// <summary>Sendet ein beliebiges serialisierbares Nachrichtenobjekt.</summary>
+        public void SendMessage(object message) => Send(message);
         public event Action<InError> OnError;
         public event Action<InRejected> OnRejected;
 
@@ -129,6 +138,10 @@ namespace Eternia.Net
         {
             var env = JsonUtility.FromJson<InEnvelope>(json);
             if (env == null || string.IsNullOrEmpty(env.t)) return;
+
+            // Dungeon-Nachrichten zusätzlich roh an das Dungeon-Modul geben
+            if (env.t.StartsWith("dungeon_") || env.t.StartsWith("boss_"))
+                OnRawDungeonMessage?.Invoke(env.t, json);
 
             switch (env.t)
             {
@@ -228,6 +241,9 @@ namespace Eternia.Net
         }
 
         /* ---------- Senden ---------- */
+
+        /// <summary>Öffentlich, damit eigene Module (Dungeons) Nachrichten senden können.</summary>
+        public void SendJson(object msg) => Send(msg);
 
         async void Send(object msg)
         {

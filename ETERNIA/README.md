@@ -19,6 +19,7 @@ cd server
 npm install
 npm test                # 40 Server-Tests, echte WebSocket-Clients, echte SQLite-DB
 npm run test:inventory  # 61 Inventar-/Item-/Loot-Tests
+npm run test:dungeon    # 55 Dungeon-/Instanz-/Boss-/Matchmaking-Tests
 node bin/start.js       # Port 8080 (reiner Game-Server)
 node bin/dev-server.js  # Port 8080 + Live-Konsole im Browser + /health
 ```
@@ -27,7 +28,11 @@ node bin/dev-server.js  # Port 8080 + Live-Konsole im Browser + /health
 40/40  Server-Tests grün          (Formeln, Zone, Kampf, KI, Boss, Auth, DB, 2-Client-E2E)
 61/61  Inventar-Suite grün        (Item-Modell, Ops, Ausrüstung, Verkauf, Loot, Gruppenloot,
                                   Überlauf/Postfach, Persistenz, Migration, Reconnect, Manipulation)
+55/55  Dungeon-Suite grün        (5 Dungeons, 4 Schwierigkeiten, Bossphasen/Enrage/Reset,
+                                  Instanz-Isolation, Gruppenloot, Persistenz, Neustart,
+                                  Reconnect, Matchmaking, Manipulationsversuche)
 13/13  Formel-Paritäten grün      (C# ↔ JS: XP-Kurve, Rüstung, Krit, Stats, Item-Score)
+ 8/8   Dungeon-Protokoll grün     (Server-Ereignisse ↔ C#-Empfänger, Feldnamen)
  6/6   Client-Logiktests grün     (C#-Attributformel 1:1 gegen den Server, 360 Stichproben)
        statische C#-Prüfung ok    (30 Dateien, 95 Typen — aber NICHT kompiliert)
 ```
@@ -54,11 +59,13 @@ Klassen-/Fähigkeits-/Item-/Quest-Daten, Qualitätsprofile 30/60 FPS, Welt-Strea
 | `docs/04_BUILD_ANLEITUNG.md` | Schritt für Schritt zu APK/AAB und iOS (nicht ausgeführt) |
 | `docs/05_ASSET_BESCHAFFUNG.md` | welche Assets woher, Lizenzen, Importregeln |
 | `docs/06_INVENTAR_UND_ITEMS.md` | Item-Datenmodell, Server-Autorität, Inventar-UI, Loot/Gruppenloot, Tests, Grenzen |
+| `docs/07_DUNGEONS_UND_INSTANZEN.md` | Dungeon-/Instanz-Architektur, 5 Dungeons, Boss-System, Schwierigkeiten, Loot, Matchmaking, Client-UI, Tests, Grenzen |
 | `db/schema.postgres.sql` | Zielschema PostgreSQL (JSONB, Constraints) |
 | `tools/lint-csharp.mjs` | statischer C#-Prüfer (Klammern, Namespaces, Typen, Szenen-GUIDs) |
 | `tools/verify-formulas.mjs` | Formel-Parität Client ↔ Server |
 | `tools/csharp-logic-tests.mjs` | Attribut-/Statistik-Parität Client ↔ Server (liest die C#-Konstanten) |
 | `tools/run-all-tests.mjs` | Sammellauf aller Prüfungen inkl. Liste der nicht ausgeführten |
+| `tools/dungeon-protocol-tests.mjs` | Protokoll-Parität Dungeon-System Client ↔ Server |
 
 ## Übernahme aus dem Web-Prototyp
 
@@ -75,6 +82,8 @@ ausdrücklich **nicht** das Produkt.
 3. Platzhalter durch echte Assets ersetzen (`docs/05_ASSET_BESCHAFFUNG.md`).
 4. ~~Item-DTO im Client fertigstellen~~ → erledigt: `ItemData.cs`, `InventoryModel.cs`,
    `InventoryPanel.cs`, `StatsBar.cs`, `MailboxPanel.cs` (Compile steht noch aus).
+5. ~~Dungeon-System~~ → erledigt in `docs/07_DUNGEONS_UND_INSTANZEN.md`:
+   Server vollständig getestet (55 Tests), Unity-Panels geschrieben (Compile steht aus).
 5. Erste Gerätemessung → Qualitätsprofile kalibrieren.
 6. Android-APK → interner Test → iOS.
 

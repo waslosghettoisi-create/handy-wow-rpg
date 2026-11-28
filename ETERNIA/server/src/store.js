@@ -83,6 +83,45 @@ CREATE TABLE IF NOT EXISTS mailbox (
 );
 CREATE INDEX IF NOT EXISTS idx_mailbox_char ON mailbox(character_id, claimed_at);
 
+CREATE TABLE IF NOT EXISTS dungeon_instances (
+  id            TEXT PRIMARY KEY,
+  dungeon_id    TEXT NOT NULL,
+  difficulty    TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  leader_id     TEXT,
+  members_json  TEXT NOT NULL DEFAULT '[]',
+  room_index    INTEGER NOT NULL DEFAULT -1,
+  rooms_cleared INTEGER NOT NULL DEFAULT 0,
+  boss_json     TEXT NOT NULL DEFAULT 'null',
+  rewards_json  TEXT NOT NULL DEFAULT '[]',
+  loot_json     TEXT NOT NULL DEFAULT '[]',
+  wipe_count    INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dungeon_status ON dungeon_instances(status);
+
+CREATE TABLE IF NOT EXISTS dungeon_rewards (
+  id           TEXT PRIMARY KEY,            -- instanceId:charId
+  instance_id  TEXT NOT NULL,
+  character_id TEXT NOT NULL,
+  xp           INTEGER NOT NULL DEFAULT 0,
+  gold         INTEGER NOT NULL DEFAULT 0,
+  granted_at   INTEGER,
+  pending      INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_reward_char ON dungeon_rewards(character_id, pending);
+
+CREATE TABLE IF NOT EXISTS characters_progress (
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  dungeon_id   TEXT NOT NULL,
+  difficulty   TEXT NOT NULL,
+  clears       INTEGER NOT NULL DEFAULT 0,
+  best_time_s  INTEGER,
+  last_clear   INTEGER,
+  PRIMARY KEY (character_id, dungeon_id, difficulty)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   at         INTEGER NOT NULL,
@@ -288,6 +327,103 @@ export class Store {
     return this.db.prepare(`SELECT m.character_id AS id, c.name, c.class_id AS cls, c.level, m.rank
       FROM guild_members m JOIN characters c ON c.id = m.character_id
       WHERE m.guild_id = ? ORDER BY m.rank, c.name`).all(guildId);
+  }
+
+  /* ---------- Dungeon-Instanzen ---------- */
+
+  saveDungeonInstance(inst) {
+    const now = Date.now();
+    const existing = this.db.prepare('SELECT id FROM dungeon_instances WHERE id = ?').get(inst.id);
+    if (existing) {
+      this.db.prepare(`UPDATE dungeon_instances SET status=?, members_json=?, room_index=?, rooms_cleared=?,
+        boss_json=?, rewards_json=?, loot_json=?, wipe_count=?, updated_at=? WHERE id=?`)
+        .run(inst.status, JSON.stringify(inst.members || []), inst.roomIndex ?? -1, inst.roomsCleared ?? 0,
+          JSON.stringify(inst.boss || null), JSON.stringify(inst.rewardsGranted || []),
+          JSON.stringify(inst.bossLootGranted || []), inst.wipeCount || 0, now, inst.id);
+    } else {
+      this.db.prepare(`INSERT INTO dungeon_instances
+        (id, dungeon_id, difficulty, status, leader_id, members_json, room_index, rooms_cleared,
+         boss_json, rewards_json, loot_json, wipe_count, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(inst.id, inst.dungeonId, inst.difficulty, inst.status, inst.leaderCharId || null,
+          JSON.stringify(inst.members || []), inst.roomIndex ?? -1, inst.roomsCleared ?? 0,
+          JSON.stringify(inst.boss || null), JSON.stringify(inst.rewardsGranted || []),
+          JSON.stringify(inst.bossLootGranted || []), inst.wipeCount || 0, inst.createdAt || now, now);
+    }
+  }
+
+  listDungeonInstances() {
+    return this.db.prepare('SELECT * FROM dungeon_instances ORDER BY created_at ASC').all().map(r => ({
+      id: r.id,
+      dungeonId: r.dungeon_id,
+      difficulty: r.difficulty,
+      status: r.status,
+      leaderCharId: r.leader_id,
+      members: safeParse(r.members_json, []),
+      roomIndex: r.room_index,
+      roomsCleared: r.rooms_cleared,
+      boss: safeParse(r.boss_json, null),
+      rewardsGranted: safeParse(r.rewards_json, []),
+      bossLootGranted: safeParse(r.loot_json, []),
+      wipeCount: r.wipe_count,
+      createdAt: r.created_at
+    }));
+  }
+
+  deleteDungeonInstance(id) {
+    this.db.prepare('DELETE FROM dungeon_instances WHERE id = ?').run(id);
+  }
+
+  /* ---------- Dungeon-Belohnungen (einmalig) ---------- */
+
+  /**
+   * Belohnung atomar "beanspruchen". Gibt false zurück, wenn sie bereits
+   * vergeben wurde — der eigentliche Schutz gegen Doppelvergabe auch bei
+   * gleichzeitigen Anfragen (PRIMARY KEY + CHECK auf pending).
+   */
+  claimDungeonReward(instanceId, characterId, { xp = 0, gold = 0 } = {}) {
+    const id = `${instanceId}:${characterId}`;
+    const existing = this.db.prepare('SELECT * FROM dungeon_rewards WHERE id = ?').get(id);
+    if (existing) {
+      if (!existing.pending) return { ok: false, reason: 'already_granted' };
+      this.db.prepare('UPDATE dungeon_rewards SET pending = 0, granted_at = ? WHERE id = ?').run(Date.now(), id);
+      return { ok: true, xp: existing.xp, gold: existing.gold, pending: true };
+    }
+    this.db.prepare(`INSERT INTO dungeon_rewards (id, instance_id, character_id, xp, gold, granted_at, pending)
+      VALUES (?,?,?,?,?,?,1)`).run(id, instanceId, characterId, xp, gold, Date.now());
+    this.db.prepare('UPDATE dungeon_rewards SET pending = 0 WHERE id = ?').run(id);
+    return { ok: true, xp, gold, pending: false };
+  }
+
+  /** Offene Belohnungen (Charakter war beim Abschluss offline). */
+  pendingDungeonRewards(characterId) {
+    return this.db.prepare('SELECT * FROM dungeon_rewards WHERE character_id = ? AND pending = 1')
+      .all(characterId).map(r => ({ id: r.id, instanceId: r.instance_id, xp: r.xp, gold: r.gold }));
+  }
+
+  clearPendingDungeonReward(id) {
+    this.db.prepare('UPDATE dungeon_rewards SET pending = 0, granted_at = ? WHERE id = ?').run(Date.now(), id);
+  }
+
+  /* ---------- Dungeon-Fortschritt pro Charakter ---------- */
+
+  recordDungeonClear(characterId, dungeonId, difficulty, seconds) {
+    const existing = this.db.prepare(`SELECT * FROM characters_progress
+      WHERE character_id = ? AND dungeon_id = ? AND difficulty = ?`).get(characterId, dungeonId, difficulty);
+    if (existing) {
+      const best = existing.best_time_s === null || seconds < existing.best_time_s ? seconds : existing.best_time_s;
+      this.db.prepare(`UPDATE characters_progress SET clears = clears + 1, best_time_s = ?, last_clear = ?
+        WHERE character_id = ? AND dungeon_id = ? AND difficulty = ?`)
+        .run(best, Date.now(), characterId, dungeonId, difficulty);
+    } else {
+      this.db.prepare(`INSERT INTO characters_progress (character_id, dungeon_id, difficulty, clears, best_time_s, last_clear)
+        VALUES (?,?,?,1,?,?)`).run(characterId, dungeonId, difficulty, seconds, Date.now());
+    }
+  }
+
+  dungeonProgress(characterId) {
+    return this.db.prepare(`SELECT dungeon_id AS dungeonId, difficulty, clears, best_time_s AS bestTimeSeconds,
+      last_clear AS lastClear FROM characters_progress WHERE character_id = ? ORDER BY dungeon_id`).all(characterId);
   }
 
   /* ---------- Audit ---------- */
