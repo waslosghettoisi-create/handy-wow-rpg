@@ -13,12 +13,20 @@ import {
   TICK_MS, MAX_LEVEL, WORLD_HALF, PLAYER_SPEED, TOLERANCE,
   ATTACK_RANGE, ATTACK_ARC, MANA_REGEN, HP_REGEN, INVENTORY_SIZE, AGGRO_RADIUS, LEASH_RADIUS
 } from './config.js';
+import {
+  BAG_SIZE, emptyInventoryState, migrateLegacyInventory, deriveStats,
+  addItem, removeFromBag, splitStack, equipItem as invEquip, unequip as invUnequip,
+  moveInBag, dropItem as invDrop, sortBag, setFilter, sellItem, sellEquipped,
+  consumeItem, damageDurability, repairAll, rollLoot, grantLoot,
+  inventoryView, findItem, canFit, allItems
+} from './inventory.js';
 
 let entitySeq = 1;
 
 export class Player {
   constructor({ accountId, characterId, name, cls, level = 1, xp = 0, hp = null, mp = null, gold = 0,
-    equip = {}, inventory = [], potions = { hp: 2, mp: 1 }, quests = {}, kills = 0, x = 2, z = 8 }) {
+    equip = {}, inventory = [], potions = { hp: 2, mp: 1 }, quests = {}, kills = 0, x = 2, z = 8,
+    inv = null, mailbox = [], lootRegister = [] }) {
     this.id = 'p' + (entitySeq++);
     this.kind = 'player';
     this.accountId = accountId;
@@ -28,13 +36,18 @@ export class Player {
     this.level = level;
     this.xp = xp;
     this.gold = gold;
-    this.equip = equip;
-    this.inventory = inventory;
+    // Neues Inventarsystem (8 Slots + 48 Plätze). Alte Felder bleiben als Alias erhalten.
+    this.inv = (inv && inv.equipment) ? inv : migrateLegacyInventory(equip, inventory).inventory;
+    this.mailbox = Array.isArray(mailbox) ? mailbox : [];   // Überlauf / Postfach
+    this.lootRegister = Array.isArray(lootRegister) ? lootRegister : []; // Duplikatschutz
     this.potions = potions;
     this.quests = quests;
     this.kills = kills;
     this.x = x; this.z = z; this.facing = 0;
-    this.stats = computeStats(CLASSES[cls], level, equip);
+    this.stats = deriveStats({ classDef: CLASSES[cls], level, inv: this.inv });
+    // Alt-Felder (Prototyp-API) auf das neue Inventar abbilden
+    this.equip = this.inv.equipment;
+    this.inventory = this.inv.bag.filter(Boolean);
     this.hp = hp === null ? this.stats.hp : Math.min(hp, this.stats.hp);
     this.mp = mp === null ? this.stats.mp : Math.min(mp, this.stats.mp);
     this.cooldowns = [0, 0, 0];
@@ -48,6 +61,15 @@ export class Player {
   }
 
   get maxHp() { return this.stats.hp; }
+  // Alt-API: flache Ausrüstung / flacher Beutel ohne leere Plätze.
+  // Als normale Eigenschaften (nicht als Accessor), damit der Konstruktor sie setzen kann;
+  // nach dem Laden zeigen sie auf das neue Inventar.
+
+  recalcStats() {
+    this.stats = deriveStats({ classDef: CLASSES[this.cls], level: this.level, inv: this.inv });
+    this.hp = Math.min(this.hp, this.stats.hp);
+    this.mp = Math.min(this.mp, this.stats.mp);
+  }
 }
 
 export class Enemy {
@@ -87,11 +109,15 @@ export class ZoneServer {
    * @param {(player:Player, event:object)=>void} [deps.send]
    * @param {(player:Player)=>void} [deps.persist] – Spielstand sichern (Debounce macht der Aufrufer)
    */
-  constructor({ broadcast = () => {}, send = () => {}, persist = () => {}, zoneId = 'ashenfall' } = {}) {
+  constructor({ broadcast = () => {}, send = () => {}, persist = () => {},
+                zoneId = 'ashenfall', groupMemberIds = null } = {}) {
     this.zoneId = zoneId;
     this.broadcast = broadcast;
     this.send = send;
     this.persist = persist;
+    // Optionaler Haken auf den SocialHub: charId -> [charIds der Gruppenmitglieder inkl. selbst].
+    // Ohne Haken bleibt das Verhalten "jeder bekommt seine eigenen Drops".
+    this.groupMemberIds = typeof groupMemberIds === 'function' ? groupMemberIds : null;
     this.players = new Map();     // id -> Player
     this.enemies = new Map();     // id -> Enemy
     this.spawns = [];             // {x,z,type,enemyId,respawnIn}
@@ -156,9 +182,10 @@ export class ZoneServer {
     return {
       id: p.id, characterId: p.characterId, name: p.name, cls: p.cls, level: p.level,
       xp: p.xp, xpNext: xpNeeded(p.level), hp: p.hp, mp: p.mp, maxHp: p.maxHp, maxMp: p.stats.mp,
-      gold: p.gold, stats: p.stats, equip: p.equip, inventory: p.inventory,
-      potions: p.potions, quests: p.quests, kills: p.kills, dead: p.dead,
-      cooldowns: p.cooldowns, buff: p.buff
+      gold: p.gold, stats: p.stats, potions: p.potions, quests: p.quests, kills: p.kills, dead: p.dead,
+      cooldowns: p.cooldowns, buff: p.buff,
+      inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }),
+      mailboxCount: p.mailbox.length
     };
   }
 
@@ -402,12 +429,16 @@ export class ZoneServer {
     this.gainXp(player, xp);
     this.advanceQuests(player, enemy.type);
 
-    // Loot: RNG nur serverseitig
-    if (Math.random() < def.dropChance || def.boss) {
-      const item = makeItem(Math.max(1, player.level + randomInt(-1, 2)),
-        def.boss ? { rarity: 'epic' } : {});
-      drops.push(this.giveItem(player, item));
+    // Loot: RNG nur serverseitig, Duplikatschutz über lootRegister.
+    // Der Killer bekommt seine Beute; jedes weitere Gruppenmitglied in der Zone
+    // würfelt UNABHÄNGIG (personal loot) — kein gemeinsames Register, damit
+    // niemand einem anderen die Beute wegschnappen kann.
+    const roll = rollLoot(enemy.type, { playerLevel: player.level });
+    for (const item of roll.items) {
+      const granted = this.grantLootItem(player, item, `enemy:${enemy.id}`);
+      if (granted) drops.push(granted);
     }
+    this.grantGroupLoot(player, enemy);
 
     this.emit({
       t: 'enemy_died', enemyId: enemy.id, by: player.id, xp, gold,
@@ -426,13 +457,42 @@ export class ZoneServer {
     }
   }
 
+  /**
+   * Beute für die übrigen Gruppenmitglieder, die sich in derselben Zone befinden.
+   * Wird pro Mitglied eigenständig gewürfelt und über dessen eigenes
+   * lootRegister gegen Doppelvergabe abgesichert.
+   */
+  grantGroupLoot(killer, enemy) {
+    if (!this.groupMemberIds) return;
+    let ids;
+    try { ids = this.groupMemberIds(killer.characterId) || []; } catch { return; }
+    if (ids.length < 2) return;
+
+    for (const charId of ids) {
+      if (charId === killer.characterId) continue;
+      const member = [...this.players.values()].find(p => p.characterId === charId);
+      if (!member || member.dead) continue;
+      // Nur Mitspieler in Reichweite der Beute (sonst Farmen über die halbe Zone)
+      const dist = Math.hypot(member.x - enemy.x, member.z - enemy.z);
+      if (dist > 40) continue;
+
+      const roll = rollLoot(enemy.type, { playerLevel: member.level });
+      const granted = [];
+      for (const item of roll.items) {
+        const g = this.grantLootItem(member, item, `enemy:${enemy.id}:${member.characterId}`);
+        if (g) granted.push({ name: g.item.name, rarity: g.item.rarity, equipped: !!g.equipped });
+      }
+      if (granted.length) this.emitTo(member, { t: 'group_loot', from: killer.name, items: granted });
+    }
+  }
+
   gainXp(player, amount) {
     const before = player.level;
     const next = applyXp(player.level, player.xp, amount, MAX_LEVEL);
     player.xp = next.xp;
     if (next.level !== before) {
       player.level = next.level;
-      player.stats = computeStats(CLASSES[player.cls], player.level, player.equip);
+      player.recalcStats();
       player.hp = player.stats.hp;
       player.mp = player.stats.mp;
       this.emit({ t: 'level_up', id: player.id, level: player.level, hp: player.hp, maxHp: player.maxHp });
@@ -464,6 +524,11 @@ export class ZoneServer {
     if (player.dead) return;
     player.dead = true;
     player.hp = 0;
+    const dura = damageDurability(player.inv, 10);
+    if (dura.broken.length) {
+      this.emitTo(player, { t: 'durability_broken', slots: dura.broken });
+      player.recalcStats();
+    }
     const lost = Math.round(player.gold * 0.1);
     player.gold = Math.max(0, player.gold - lost);
     player.settleDirty = true;
@@ -540,41 +605,226 @@ export class ZoneServer {
 
   /* ================= INVENTAR ================= */
 
-  /** Auto-Equip wie im Prototyp: besserer Score gewinnt */
+  /**
+   * Item vergeben (Alt-API für Quests/Kampf).
+   * Neu: Auto-Equip nur, wenn das Item besser ist UND der Level passt.
+   * Passt nichts, geht es ins Postfach statt verloren zu gehen.
+   */
   giveItem(player, item) {
-    const current = player.equip[item.slot];
-    let equipped = false;
-    if (!current || itemScore(item) > itemScore(current)) {
-      player.equip[item.slot] = item;
-      equipped = true;
-      if (current && player.inventory.length < INVENTORY_SIZE) player.inventory.unshift(current);
-    } else {
-      if (player.inventory.length >= INVENTORY_SIZE) player.inventory.pop();
-      player.inventory.unshift(item);
-    }
-    if (equipped) {
-      player.stats = computeStats(CLASSES[player.cls], player.level, player.equip);
-      player.hp = Math.min(player.hp, player.maxHp);
-      player.mp = Math.min(player.mp, player.stats.mp);
-    }
-    player.settleDirty = true;
-    return { equipped, item };
+    const granted = this.grantLootItem(player, item, null);
+    return { equipped: !!(granted && granted.equipped), item, mailbox: !!(granted && granted.mailbox) };
   }
 
-  equipItem(player, inventoryIndex) {
-    const item = player.inventory[inventoryIndex];
-    if (!item) return { ok: false, reason: 'no_item' };
-    player.inventory.splice(inventoryIndex, 1);
-    const current = player.equip[item.slot];
-    player.equip[item.slot] = item;
-    if (current) player.inventory.unshift(current);
-    player.stats = computeStats(CLASSES[player.cls], player.level, player.equip);
-    player.hp = Math.min(player.hp, player.maxHp);
-    player.mp = Math.min(player.mp, player.stats.mp);
+  /**
+   * Ein Item in den Besitz eines Spielers überführen.
+   * Duplikatschutz: pro `sourceKey` wird ein Item nur einmal vergeben.
+   * @returns {object|null} Beschreibung für das Ereignis (oder null bei Duplikat)
+   */
+  grantLootItem(player, rawItem, sourceKey) {
+    const item = { ...rawItem };
+    if (sourceKey) {
+      const already = player.lootRegister.find(r => r.key === sourceKey && r.itemId === item.itemId);
+      if (already) return null;                       // Doppelvergabe verhindert
+    }
+
+    const current = item.slot ? player.inv.equipment[item.slot] : null;
+    const levelOk = (item.levelReq || 1) <= player.level;
+    const better = item.kind === 'equipment' && levelOk &&
+      (!current || itemScore(item) > itemScore(current));
+
+    if (better) {
+      player.inv.equipment[item.slot] = item;
+      player.recalcStats();
+      if (current) {
+        const back = addItem(player.inv, current);
+        if (!back.ok || back.partial) this.toMailbox(player, back.partial ? { ...current, count: back.partial } : current);
+      }
+      this.registerLoot(player, sourceKey, item);
+      player.settleDirty = true;
+      this.emitTo(player, { t: 'item_equipped', item, stats: player.stats });
+      this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+      return { item, equipped: true, mailbox: false };
+    }
+
+    const res = addItem(player.inv, item);
+    if (res.ok) {
+      this.registerLoot(player, sourceKey, item);
+      player.settleDirty = true;
+      this.emitTo(player, { t: 'item_gained', item, partial: res.partial || 0 });
+      this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+      if (res.partial) {
+        this.toMailbox(player, { ...item, count: res.partial });
+        return { item, equipped: false, mailbox: true, overflow: res.partial };
+      }
+      return { item, equipped: false, mailbox: false };
+    }
+
+    // Beutel voll -> Postfach (nichts geht verloren)
+    this.toMailbox(player, item);
+    this.registerLoot(player, sourceKey, item);
     player.settleDirty = true;
-    this.emitTo(player, { t: 'equipped', item, stats: player.stats, inventory: player.inventory });
-    return { ok: true };
+    this.emitTo(player, { t: 'bag_full', itemName: item.name, mailboxCount: player.mailbox.length });
+    return { item, equipped: false, mailbox: true };
   }
+
+  registerLoot(player, sourceKey, item) {
+    if (!sourceKey) return;
+    player.lootRegister.push({ key: sourceKey, itemId: item.itemId, at: Date.now() });
+    if (player.lootRegister.length > 200) player.lootRegister.shift();
+  }
+
+  toMailbox(player, item) {
+    const key = item.defId && item.kind !== 'equipment' ? item.defId : item.itemId;
+    const existing = player.mailbox.find(m => (m.item.defId && m.item.kind !== 'equipment') && m.item.defId === key && m.item.count < m.item.stackSize);
+    if (existing) {
+      const add = Math.min(existing.item.stackSize - existing.item.count, item.count);
+      existing.item.count += add;
+      return;
+    }
+    player.mailbox.push({ item, at: Date.now() });
+    player.settleDirty = true;
+  }
+
+  /* ---------- Postfach ---------- */
+
+  /** Postfach-Inhalt (nur eigenes Postfach, niemals fremdes). */
+  mailboxView(player) {
+    return player.mailbox.map(m => ({ item: m.item, at: m.at }));
+  }
+
+  claimMailboxItem(player, itemId) {
+    const idx = player.mailbox.findIndex(m => m.item.itemId === itemId);
+    if (idx < 0) return { ok: false, reason: 'not_in_mailbox' };
+    const item = player.mailbox[idx].item;
+    const res = addItem(player.inv, item);
+    if (!res.ok) return { ok: false, reason: 'bag_full' };
+    if (res.partial) {
+      player.mailbox[idx].item = { ...item, count: res.partial };
+    } else {
+      player.mailbox.splice(idx, 1);
+    }
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    this.emitTo(player, { t: 'mailbox_claimed', item, count: 1, mailboxCount: player.mailbox.length });
+    return { ok: true, item, mailboxCount: player.mailbox.length };
+  }
+
+  claimMailboxAll(player) {
+    const claimed = [];
+    for (const m of [...player.mailbox]) {
+      const res = this.claimMailboxItem(player, m.item.itemId);
+      if (!res.ok) break;
+      claimed.push(res.item);
+    }
+    return { ok: true, claimed, mailboxCount: player.mailbox.length };
+  }
+
+  /* ---------- Inventaraktionen (alles serverseitig validiert) ---------- */
+
+  invEquip(player, index) {
+    const res = invEquip(player.inv, index, { level: player.level });
+    if (!res.ok) return res;
+    player.recalcStats();
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'equipped', item: res.item, slot: res.slot, stats: player.stats });
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return { ok: true, item: res.item, stats: player.stats };
+  }
+
+  invUnequip(player, slot) {
+    const res = invUnequip(player.inv, slot);
+    if (!res.ok) return res;
+    player.recalcStats();
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'unequipped', slot, item: res.item, stats: player.stats });
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return { ok: true, item: res.item };
+  }
+
+  invMove(player, from, to) {
+    const res = moveInBag(player.inv, from, to);
+    if (!res.ok) return res;
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return res;
+  }
+
+  invSplit(player, index, count) {
+    const res = splitStack(player.inv, index, count);
+    if (!res.ok) return res;
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return res;
+  }
+
+  invDrop(player, index) {
+    const res = invDrop(player.inv, index);
+    if (!res.ok) return res;
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'item_dropped', itemName: res.item.name });
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return res;
+  }
+
+  invSell(player, index) {
+    const res = sellItem(player.inv, index, { gold: player.gold });
+    if (!res.ok) return res;
+    player.gold = res.goldAfter;
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'item_sold', itemName: res.item.name, amount: res.amount, gold: player.gold });
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return res;
+  }
+
+  invSellEquipped(player, slot) {
+    const res = sellEquipped(player.inv, slot, { gold: player.gold });
+    if (!res.ok) return res;
+    player.gold = res.goldAfter;
+    player.recalcStats();
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'item_sold', itemName: res.item.name, amount: res.amount, gold: player.gold });
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return res;
+  }
+
+  invSort(player) {
+    const res = sortBag(player.inv);
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return res;
+  }
+
+  invFilter(player, filter) {
+    const res = setFilter(player.inv, filter);
+    if (!res.ok) return res;
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'inventory_filter', filter });
+    return res;
+  }
+
+  invConsume(player, index) {
+    const res = consumeItem(player.inv, index, { hp: player.hp, mp: player.mp, maxHp: player.maxHp, maxMp: player.stats.mp });
+    if (!res.ok) return res;
+    if (res.heal) this.healPlayer(player, res.heal);
+    if (res.mana) player.mp = Math.min(player.stats.mp, player.mp + res.mana);
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return res;
+  }
+
+  invRepair(player) {
+    const res = repairAll(player.inv, { gold: player.gold });
+    if (!res.ok) return res;
+    player.gold -= res.cost;
+    player.recalcStats();
+    player.settleDirty = true;
+    this.emitTo(player, { t: 'repaired', cost: res.cost, gold: player.gold });
+    this.emitTo(player, { t: 'inventory', inventory: inventoryView(player.inv, { classDef: CLASSES[player.cls], level: player.level }) });
+    return res;
+  }
+
+  /** Alt-API-Kompatibilität */
+  equipItem(player, index) { return this.invEquip(player, index); }
 
   usePotion(player, kind) {
     if (player.dead) return { ok: false, reason: 'dead' };

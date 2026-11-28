@@ -64,7 +64,11 @@ Für Produktion: TLS-Terminator (Caddy/nginx) davor, `systemd`-Unit, `pg_dump`-B
 | Cooldown nach Server-Uhr | `useSkill` | Client kann nicht schneller casten |
 | Manakosten nur serverseitig abgezogen | `useSkill` | kein „unendlich Mana" |
 | Schaden/RNG serverseitig | `damageEnemy`, `killEnemy` | kein manipulierbarer Schaden |
-| Loot nur serverseitig erzeugt | `makeItem` in `killEnemy`/`completeQuest` | kein Item-Duping über den Client |
+| Loot nur serverseitig erzeugt | `rollLoot` in `killEnemy`/`completeQuest` | kein Item-Duping über den Client |
+| Item-IDs nur serverseitig | `newItemId()` in `items.js` | Client kann keine Gegenstände erzeugen |
+| Inventaraktionen geprüft | `invEquip`/`invUnequip`/`invMove`/`invSell`/`invDrop`/`invSplit` | Slot, Stufe, Platz, Menge, Gold |
+| Beute-Duplikatschutz | `lootRegister` pro Charakter (persistiert) | Reconnect/wiederholte Anfragen erzeugen keine Duplikate |
+| Beutel-Überlauf | `toMailbox()` statt Verlust | nichts verschwindet, Abholung nur mit Platz |
 | Quest-Abgabe nur bei erfülltem Ziel | `completeQuest` | kein Quest-Skip |
 | Positionsspeicherung beim Verlassen | `cleanupSocket` | kein Fortschrittsverlust |
 
@@ -84,3 +88,5 @@ Für Produktion: TLS-Terminator (Caddy/nginx) davor, `systemd`-Unit, `pg_dump`-B
 3. Keine Client-Prediction → bei 100 ms Latenz fühlt sich Bewegung leicht verzögert an.
 4. Kein Instanz-/Dungeon-System (nur Interface-Platz im Kopf, nicht im Code).
 5. Kein Handels-/Auktionshaus-Endpunkt.
+6. Postfach hat keine Obergrenze (wächst unbegrenzt) — Deckel z. B. 200 Einträge vorgesehen.
+7. Gruppenloot-Reichweite ist fest 40 m (keine Zonen-/Instanzlogik).

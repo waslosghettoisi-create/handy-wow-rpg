@@ -16,6 +16,7 @@ import { WebSocketServer } from 'ws';
 import crypto from 'node:crypto';
 import { ZoneServer, Player } from './zone.js';
 import { CLASSES, TICK_MS, xpNeeded } from './config.js';
+import { inventoryView } from './inventory.js';
 import { SocialHub, ChatGuard } from './social.js';
 
 export function createGameServer({ store, port = 0, host = '0.0.0.0', saveIntervalMs = 5000, log = () => {}, httpServer = null, path: wsPath = null, onEvent = null }) {
@@ -25,7 +26,12 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   const zone = new ZoneServer({
     broadcast: event => broadcast(event),
     send: (player, event) => sendToPlayer(player, event),
-    persist: player => persistPlayer(player)
+    persist: player => persistPlayer(player),
+    // Gruppenloot: liefert die Character-IDs der Gruppe des Spielers (inkl. selbst)
+    groupMemberIds: charId => {
+      const g = social.getGroupOf(charId);
+      return g ? [...g.members] : [charId];
+    }
   });
   const social = new SocialHub();
   const chatGuard = new ChatGuard();
@@ -54,7 +60,8 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
       store.saveCharacter({
         id: player.characterId, level: player.level, xp: player.xp, hp: player.hp, mp: player.mp,
         gold: player.gold, kills: player.kills, x: player.x, z: player.z,
-        quests: player.quests, equip: player.equip, inventory: player.inventory, potions: player.potions
+        quests: player.quests, potions: player.potions,
+        inv: player.inv, mailbox: player.mailbox, lootRegister: player.lootRegister
       });
       player.settleDirty = false;
     } catch (e) { log('persist_failed', e.message); }
@@ -86,7 +93,9 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         xp: s.player.xp, xpNext: xpNeeded(s.player.level),
         level: s.player.level, gold: s.player.gold, potions: s.player.potions,
         cooldowns: s.player.cooldowns, buff: s.player.buff, inCombat: s.player.inCombat,
-        dead: s.player.dead
+        dead: s.player.dead,
+        // Für die Inventar-Anzeige: Klassen-ID (Vorschau) und Postfach-Füllstand
+        cls: s.player.cls, mailboxCount: s.player.mailbox.length
       });
     }
   }, TICK_MS);
@@ -195,6 +204,8 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
           accountId: meta.account.id, characterId: char.id, name: char.name, cls: char.cls,
           level: char.level, xp: char.xp, hp: char.hp, mp: char.mp, gold: char.gold, kills: char.kills,
           equip: char.equip, inventory: char.inventory, potions: char.potions, quests,
+          inv: (char.invJson && char.invJson.equipment) ? char.invJson : null,
+          mailbox: char.mailbox, lootRegister: char.lootRegister,
           x: char.x, z: char.z
         });
         meta.player = player;
@@ -232,10 +243,106 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         return;
       }
 
+      /* --- Inventar (alles serverseitig validiert) --- */
+      case 'inv_equip':
       case 'equip': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.equipItem(p, Number(msg.index));
-        if (!res.ok) send(ws, { t: 'action_rejected', action: 'equip', reason: res.reason });
+        const res = zone.invEquip(p, Number(msg.index));
+        if (!res.ok) send(ws, reject('inv_equip', res));
+        return;
+      }
+
+      case 'inv_unequip': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invUnequip(p, String(msg.slot));
+        if (!res.ok) send(ws, reject('inv_unequip', res));
+        return;
+      }
+
+      case 'inv_move': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invMove(p, Number(msg.from), Number(msg.to));
+        if (!res.ok) send(ws, reject('inv_move', res));
+        return;
+      }
+
+      case 'inv_split': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invSplit(p, Number(msg.index), Number(msg.count));
+        if (!res.ok) send(ws, reject('inv_split', res));
+        return;
+      }
+
+      case 'inv_drop': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invDrop(p, Number(msg.index));
+        if (!res.ok) send(ws, reject('inv_drop', res));
+        return;
+      }
+
+      case 'inv_sell': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invSell(p, Number(msg.index));
+        if (!res.ok) send(ws, reject('inv_sell', res));
+        return;
+      }
+
+      case 'inv_sell_equipped': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invSellEquipped(p, String(msg.slot));
+        if (!res.ok) send(ws, reject('inv_sell_equipped', res));
+        return;
+      }
+
+      case 'inv_sort': {
+        const p = requirePlayer(ws); if (!p) return;
+        zone.invSort(p);
+        return;
+      }
+
+      case 'inv_filter': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invFilter(p, String(msg.filter));
+        if (!res.ok) send(ws, reject('inv_filter', res));
+        return;
+      }
+
+      case 'inv_use': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invConsume(p, Number(msg.index));
+        if (!res.ok) send(ws, reject('inv_use', res));
+        return;
+      }
+
+      case 'inv_repair': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.invRepair(p);
+        if (!res.ok) send(ws, reject('inv_repair', res));
+        return;
+      }
+
+      case 'inv_refresh': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'inventory', inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }) });
+      }
+
+      case 'mailbox_view': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'mailbox', mailbox: zone.mailboxView(p), mailboxCount: p.mailbox.length });
+      }
+
+      case 'mailbox_claim': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.claimMailboxItem(p, String(msg.itemId));
+        if (!res.ok) send(ws, reject('mailbox_claim', res));
+        return;
+      }
+
+      case 'mailbox_claim_all': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.claimMailboxAll(p);
+        send(ws, { t: 'mailbox_claimed', count: res.claimed.length, mailboxCount: res.mailboxCount,
+                   mailbox: zone.mailboxView(p) });
         return;
       }
 
@@ -307,6 +414,10 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
       default:
         return send(ws, { t: 'error', reason: 'unknown_message', got: msg.t });
     }
+  }
+
+  function reject(action, res) {
+    return { t: 'action_rejected', action, reason: res.reason, required: res.required, level: res.level, cost: res.cost };
   }
 
   function requirePlayer(ws) {

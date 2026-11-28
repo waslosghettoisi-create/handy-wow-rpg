@@ -24,6 +24,21 @@ namespace Eternia.Net
         public const string Skill = "skill";
         public const string Potion = "potion";
         public const string Equip = "equip";
+        public const string InvEquip = "inv_equip";
+        public const string InvUnequip = "inv_unequip";
+        public const string InvMove = "inv_move";
+        public const string InvSplit = "inv_split";
+        public const string InvDrop = "inv_drop";
+        public const string InvSell = "inv_sell";
+        public const string InvSellEquipped = "inv_sell_equipped";
+        public const string InvSort = "inv_sort";
+        public const string InvFilter = "inv_filter";
+        public const string InvUse = "inv_use";
+        public const string InvRepair = "inv_repair";
+        public const string InvRefresh = "inv_refresh";
+        public const string MailboxClaim = "mailbox_claim";
+        public const string MailboxClaimAll = "mailbox_claim_all";
+        public const string MailboxView = "mailbox_view";
         public const string QuestAccept = "quest_accept";
         public const string QuestComplete = "quest_complete";
         public const string Respawn = "respawn";
@@ -45,6 +60,13 @@ namespace Eternia.Net
     [Serializable] public class OutSkill { public string t = Msg.Skill; public int slot; }
     [Serializable] public class OutPotion { public string t = Msg.Potion; public string kind; }
     [Serializable] public class OutEquip { public string t = Msg.Equip; public int index; }
+    [Serializable] public class OutInvIndex { public string t; public int index; }
+    [Serializable] public class OutInvSlot { public string t; public string slot; }
+    [Serializable] public class OutInvMove { public string t = Msg.InvMove; public int from; public int to; }
+    [Serializable] public class OutInvSplit { public string t = Msg.InvSplit; public int index; public int count; }
+    [Serializable] public class OutInvFilter { public string t = Msg.InvFilter; public string filter; }
+    [Serializable] public class OutMailboxClaim { public string t = Msg.MailboxClaim; public string itemId; }
+    [Serializable] public class OutEmpty { public string t; }
     [Serializable] public class OutQuest { public string t; public string quest; }
     [Serializable] public class OutChat { public string t = Msg.Chat; public string channel = "world"; public string text; }
     [Serializable] public class OutGroupInvite { public string t = Msg.GroupInvite; public string name; }
@@ -65,6 +87,8 @@ namespace Eternia.Net
         public int level; public int xp; public int xpNext;
         public int hp; public int maxHp; public int mp; public int maxMp;
         public long gold; public int kills; public bool dead;
+        public Data.InventoryView inventory;
+        public int mailboxCount;
     }
 
     [Serializable] public class InSnapshot
@@ -100,6 +124,8 @@ namespace Eternia.Net
         public string t;
         public int hp; public int maxHp; public int mp; public int maxMp;
         public int xp; public int xpNext; public int level; public long gold;
+        public string cls;                 // Klassen-ID (warrior/mage/rogue)
+        public int mailboxCount;           // liegt etwas im Postfach?
         public bool dead; public bool inCombat;
         public float[] cooldowns;
     }
@@ -121,6 +147,53 @@ namespace Eternia.Net
     [Serializable] public class InEnemyDied { public string t; public string enemyId; public string by; public int xp; public long gold; public bool boss; }
 
     [Serializable] public class InGroupUpdate { public string t; public List<string> members; public string leader; }
+
+    /* ---------- Inventar ---------- */
+    [Serializable] public class InInventory { public string t; public Data.InventoryView inventory; }
+
+    [Serializable] public class InItemEvent
+    {
+        public string t;
+        public Data.ItemData item;
+        public string slot;
+        public string itemName;
+        public long amount;
+        public long gold;
+        public int cost;
+        public string filter;
+        public int mailboxCount;
+        public int count;
+        public int partial;
+        public Data.StatBlockView stats;
+    }
+
+    [Serializable] public class InBagFull { public string t; public string itemName; public int mailboxCount; }
+
+    [Serializable] public class InDurabilityBroken { public string t; public string[] slots; }
+
+    [Serializable] public class GroupLootEntry { public string name; public string rarity; public bool equipped; }
+
+    [Serializable] public class InGroupLoot
+    {
+        public string t;
+        public string from;
+        public GroupLootEntry[] items;
+    }
+
+    [Serializable] public class MailboxEntry
+    {
+        public Data.ItemData item;
+        public long at;
+    }
+
+    [Serializable] public class InMailbox
+    {
+        public string t;
+        public MailboxEntry[] mailbox;
+        public int mailboxCount;
+        public Data.ItemData item;
+        public int count;
+    }
 
     /// <summary>Roh-Nachricht: liefert nur den Typ, damit NetClient weiterrouten kann.</summary>
     [Serializable] public class InEnvelope { public string t; }

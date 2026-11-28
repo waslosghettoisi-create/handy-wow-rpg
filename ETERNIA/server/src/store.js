@@ -74,6 +74,15 @@ CREATE TABLE IF NOT EXISTS guild_members (
   PRIMARY KEY (guild_id, character_id)
 );
 
+CREATE TABLE IF NOT EXISTS mailbox (
+  id           TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  item_json    TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  claimed_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_char ON mailbox(character_id, claimed_at);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   at         INTEGER NOT NULL,
@@ -83,6 +92,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
+function safeParse(text, fallback) {
+  try {
+    const v = JSON.parse(text);
+    return v ?? fallback;
+  } catch { return fallback; }
+}
+
 export class Store {
   constructor(dbPath = ':memory:') {
     if (!DatabaseSync) {
@@ -90,6 +106,22 @@ export class Store {
     }
     this.db = new DatabaseSync(dbPath);
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Ergänzt Spalten, die ältere Spielstände noch nicht haben (nicht destruktiv). */
+  migrate() {
+    const cols = this.db.prepare("PRAGMA table_info(characters)").all().map(c => c.name);
+    const want = {
+      inv_json: "TEXT NOT NULL DEFAULT '{}'",        // neues Inventar-Objekt
+      mailbox_json: "TEXT NOT NULL DEFAULT '[]'",    // Überlauf-Postfach
+      loot_json: "TEXT NOT NULL DEFAULT '[]'"        // Duplikatschutz-Register
+    };
+    for (const [col, def] of Object.entries(want)) {
+      if (!cols.includes(col)) {
+        this.db.exec(`ALTER TABLE characters ADD COLUMN ${col} ${def}`);
+      }
+    }
   }
 
   close() { try { this.db.close(); } catch { /* schon zu */ } }
@@ -174,8 +206,8 @@ export class Store {
     const id = 'c' + crypto.randomUUID();
     const now = Date.now();
     this.db.prepare(`INSERT INTO characters
-      (id, account_id, name, class_id, created_at, updated_at) VALUES (?,?,?,?,?,?)`)
-      .run(id, accountId, clean, cls, now, now);
+      (id, account_id, name, class_id, created_at, updated_at, inv_json) VALUES (?,?,?,?,?,?,?)`)
+      .run(id, accountId, clean, cls, now, now, '{}');
     this.audit('character_created', accountId, `${clean}/${cls}`);
     return this.loadCharacter(accountId, id);
   }
@@ -190,18 +222,37 @@ export class Store {
       x: row.pos_x, z: row.pos_z,
       quests: JSON.parse(row.quests_json || '{}'),
       equip: JSON.parse(row.equip_json || '{}'),
-      inventory: JSON.parse(row.inv_json || '[]'),
-      potions: JSON.parse(row.potions_json || '{"hp":2,"mp":1}')
+      inventory: Array.isArray(JSON.parse(row.inv_json || '[]')) ? JSON.parse(row.inv_json || '[]') : [],
+      potions: JSON.parse(row.potions_json || '{"hp":2,"mp":1}'),
+      invJson: (() => { const v = safeParse(row.inv_json, null); return (v && typeof v === 'object' && v.equipment) ? v : null; })(),
+      mailbox: safeParse(row.mailbox_json, []),
+      lootRegister: safeParse(row.loot_json, [])
     };
   }
 
+  /**
+   * Spielstand speichern.
+   * `inv`      = neues Inventarobjekt { equipment, bag, bagFilter }
+   * `inventory`= alte flache Liste (nur Fallback, falls kein `inv` übergeben wird)
+   */
   saveCharacter(char) {
+    const invJson = char.inv
+      ? JSON.stringify(char.inv)
+      : JSON.stringify({
+          equipment: char.equip || {},
+          bag: (char.inventory || []).slice(0, 48),
+          bagFilter: 'all'
+        });
+    const legacyEquip = char.inv ? char.inv.equipment : (char.equip || {});
+    const legacyBag = char.inv ? char.inv.bag.filter(Boolean) : (char.inventory || []);
     this.db.prepare(`UPDATE characters SET level=?, xp=?, hp=?, mp=?, gold=?, kills=?, pos_x=?, pos_z=?,
-      quests_json=?, equip_json=?, inv_json=?, potions_json=?, updated_at=? WHERE id=?`)
+      quests_json=?, equip_json=?, inv_json=?, potions_json=?, mailbox_json=?, loot_json=?, updated_at=?
+      WHERE id=?`)
       .run(char.level, char.xp, Math.round(char.hp), Math.round(char.mp), char.gold, char.kills,
         char.x, char.z,
-        JSON.stringify(char.quests || {}), JSON.stringify(char.equip || {}),
-        JSON.stringify(char.inventory || []), JSON.stringify(char.potions || {}),
+        JSON.stringify(char.quests || {}), JSON.stringify(legacyEquip),
+        invJson, JSON.stringify(char.potions || {}),
+        JSON.stringify(char.mailbox || []), JSON.stringify(char.lootRegister || []),
         Date.now(), char.id);
   }
 

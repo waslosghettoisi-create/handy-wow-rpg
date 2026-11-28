@@ -19,6 +19,7 @@ import {
   xpNeeded, levelXpFloor, computeStats, mitigate, armorReduction, rollDamage,
   makeItem, itemScore, CLASSES, ENEMIES, RARITIES
 } from '../src/config.js';
+import { makeEquipment } from '../src/items.js';
 
 const results = [];
 let current = null;
@@ -212,25 +213,37 @@ await test('Quest-Kette: annehmen → töten → abgeben → Belohnung', () => {
   note(`Belohnung: +${p.gold - goldBefore} Gold, Gegenstand ${done.item.name} (${done.item.rarityName})`);
 });
 
-await test('Loot: nur serverseitig erzeugt, Auto-Equip nach Score', () => {
+await test('Loot: nur serverseitig erzeugt, Auto-Equip nach Score und Level', () => {
   const zone = new ZoneServer();
   const p = makeZonePlayer(zone, 'warrior');
-  const weak = makeItem(1, { rarity: 'common', slot: 'weapon' });
-  const strong = makeItem(50, { rarity: 'legendary', slot: 'weapon' });
+  const weak = makeEquipment(1, { rarity: 'common', slot: 'weapon' });
+  const strong = makeEquipment(1, { rarity: 'legendary', slot: 'weapon' });   // Level-Anforderung 1
   zone.giveItem(p, strong);
   assert.equal(p.equip.weapon.rarity, 'legendary');
   zone.giveItem(p, weak);
   assert.equal(p.equip.weapon.name, strong.name, 'schwächeres Item darf das bessere nicht ersetzen');
-  assert.ok(p.inventory.some(i => i.name === weak.name));
-  note(`Beutel: ${p.inventory.length} Item(s), Waffe bleibt ${p.equip.weapon.name}`);
+  assert.ok(p.inv.bag.some(i => i && i.name === weak.name));
+  note(`Beutel: ${p.inv.bag.filter(Boolean).length} Item(s), Waffe bleibt ${p.equip.weapon.name}`);
 });
 
-await test('Inventar-Grenze 14 wird eingehalten', () => {
+await test('Level-Anforderung verhindert Ausrüsten zu starker Items', () => {
   const zone = new ZoneServer();
   const p = makeZonePlayer(zone, 'warrior');
-  for (let i = 0; i < 40; i++) zone.giveItem(p, makeItem(1, { rarity: 'common' }));
-  assert.ok(p.inventory.length <= 14);
-  note(`Beutel bei ${p.inventory.length}/14 gedeckelt`);
+  const tooStrong = makeEquipment(50, { rarity: 'legendary', slot: 'weapon' });
+  assert.ok(tooStrong.levelReq > p.level);
+  zone.giveItem(p, tooStrong);           // landet im Beutel, nicht in der Hand
+  assert.equal(p.equip.weapon, null);
+  note(`Waffe verlangt Stufe ${tooStrong.levelReq}, Spieler ist Stufe ${p.level}`);
+});
+
+await test('Inventar-Grenze 48 Plätze wird eingehalten (Überlauf ins Postfach)', () => {
+  const zone = new ZoneServer();
+  const p = makeZonePlayer(zone, 'warrior');
+  for (let i = 0; i < 60; i++) zone.giveItem(p, makeEquipment(1, { rarity: 'common' }));
+  const used = p.inv.bag.filter(Boolean).length;
+  assert.ok(used <= 48, `Beutel enthält ${used} Items (max 48)`);
+  assert.ok(p.mailbox.length > 0, 'Überlauf muss im Postfach landen, nicht verschwinden');
+  note(`Beutel ${used}/48, Postfach ${p.mailbox.length}`);
 });
 
 await test('Level-Up: XP-Schwelle, Statwachstum und volle Heilung', () => {

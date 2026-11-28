@@ -48,6 +48,22 @@ namespace Eternia.Net
         public event Action<InQuestCompleted> OnQuestCompleted;
         public event Action<InEnemyDied> OnEnemyDied;
         public event Action<InGroupUpdate> OnGroupUpdate;
+
+        // Inventar
+        public event Action<Data.InventoryView> OnInventory;
+        public event Action<InItemEvent> OnItemGained;
+        public event Action<InItemEvent> OnItemEquipped;
+        public event Action<InItemEvent> OnItemSold;
+        public event Action<InItemEvent> OnUnequipped;
+        public event Action<InItemEvent> OnRepaired;
+        public event Action<InBagFull> OnBagFull;
+        public event Action<InDurabilityBroken> OnDurabilityBroken;
+        public event Action<InGroupLoot> OnGroupLoot;
+        public event Action<InMailbox> OnMailbox;
+        public event Action<InMailbox> OnMailboxClaimed;
+
+        /// <summary>Letzte bekannte Inventarsicht (auch nach Reconnect nutzbar).</summary>
+        public Data.InventoryView LastInventory { get; private set; }
         public event Action<InError> OnError;
         public event Action<InRejected> OnRejected;
 
@@ -125,8 +141,29 @@ namespace Eternia.Net
                     break;
                 }
                 case "characters": OnCharacters?.Invoke(JsonUtility.FromJson<InCharacters>(json)); break;
-                case "entered_world": InWorld = true; OnEnteredWorld?.Invoke(JsonUtility.FromJson<InEnteredWorld>(json)); break;
-                case "snapshot": OnSnapshot?.Invoke(JsonUtility.FromJson<InSnapshot>(json)); break;
+                case "entered_world":
+                {
+                    InWorld = true;
+                    var m = JsonUtility.FromJson<InEnteredWorld>(json);
+                    if (m.you != null && m.you.inventory != null)
+                    {
+                        LastInventory = m.you.inventory;
+                        OnInventory?.Invoke(m.you.inventory);
+                    }
+                    OnEnteredWorld?.Invoke(m);
+                    break;
+                }
+                case "snapshot":
+                {
+                    var m = JsonUtility.FromJson<InSnapshot>(json);
+                    if (m.you != null && m.you.inventory != null)
+                    {
+                        LastInventory = m.you.inventory;
+                        OnInventory?.Invoke(m.you.inventory);
+                    }
+                    OnSnapshot?.Invoke(m);
+                    break;
+                }
                 case "state": OnState?.Invoke(JsonUtility.FromJson<InState>(json)); break;
                 case "self": OnSelf?.Invoke(JsonUtility.FromJson<InSelf>(json)); break;
                 case "correction":
@@ -141,6 +178,24 @@ namespace Eternia.Net
                 case "quest_completed": OnQuestCompleted?.Invoke(JsonUtility.FromJson<InQuestCompleted>(json)); break;
                 case "enemy_died": OnEnemyDied?.Invoke(JsonUtility.FromJson<InEnemyDied>(json)); break;
                 case "group_update": OnGroupUpdate?.Invoke(JsonUtility.FromJson<InGroupUpdate>(json)); break;
+
+                case "inventory":
+                {
+                    var m = JsonUtility.FromJson<InInventory>(json);
+                    if (m.inventory != null) { LastInventory = m.inventory; OnInventory?.Invoke(m.inventory); }
+                    break;
+                }
+                case "item_gained": OnItemGained?.Invoke(JsonUtility.FromJson<InItemEvent>(json)); break;
+                case "item_equipped": OnItemEquipped?.Invoke(JsonUtility.FromJson<InItemEvent>(json)); break;
+                case "equipped": OnItemEquipped?.Invoke(JsonUtility.FromJson<InItemEvent>(json)); break;
+                case "unequipped": OnUnequipped?.Invoke(JsonUtility.FromJson<InItemEvent>(json)); break;
+                case "item_sold": OnItemSold?.Invoke(JsonUtility.FromJson<InItemEvent>(json)); break;
+                case "repaired": OnRepaired?.Invoke(JsonUtility.FromJson<InItemEvent>(json)); break;
+                case "bag_full": OnBagFull?.Invoke(JsonUtility.FromJson<InBagFull>(json)); break;
+                case "durability_broken": OnDurabilityBroken?.Invoke(JsonUtility.FromJson<InDurabilityBroken>(json)); break;
+                case "group_loot": OnGroupLoot?.Invoke(JsonUtility.FromJson<InGroupLoot>(json)); break;
+                case "mailbox": OnMailbox?.Invoke(JsonUtility.FromJson<InMailbox>(json)); break;
+                case "mailbox_claimed": OnMailboxClaimed?.Invoke(JsonUtility.FromJson<InMailbox>(json)); break;
                 case "error": OnError?.Invoke(JsonUtility.FromJson<InError>(json)); break;
                 case "action_rejected": OnRejected?.Invoke(JsonUtility.FromJson<InRejected>(json)); break;
                 case "pong":
@@ -195,6 +250,21 @@ namespace Eternia.Net
         public void SendSkill(int slot) => Send(new OutSkill { slot = slot });
         public void SendPotion(string kind) => Send(new OutPotion { kind = kind });
         public void SendEquip(int inventoryIndex) => Send(new OutEquip { index = inventoryIndex });
+        public void SendInvEquip(int index) => Send(new OutInvIndex { t = Msg.InvEquip, index = index });
+        public void SendInvUnequip(string slot) => Send(new OutInvSlot { t = Msg.InvUnequip, slot = slot });
+        public void SendInvMove(int from, int to) => Send(new OutInvMove { from = from, to = to });
+        public void SendInvSplit(int index, int count) => Send(new OutInvSplit { index = index, count = count });
+        public void SendInvDrop(int index) => Send(new OutInvIndex { t = Msg.InvDrop, index = index });
+        public void SendInvSell(int index) => Send(new OutInvIndex { t = Msg.InvSell, index = index });
+        public void SendInvSellEquipped(string slot) => Send(new OutInvSlot { t = Msg.InvSellEquipped, slot = slot });
+        public void SendInvSort() => Send(new OutEmpty { t = Msg.InvSort });
+        public void SendInvFilter(string filter) => Send(new OutInvFilter { filter = filter });
+        public void SendInvUse(int index) => Send(new OutInvIndex { t = Msg.InvUse, index = index });
+        public void SendInvRepair() => Send(new OutEmpty { t = Msg.InvRepair });
+        public void SendInvRefresh() => Send(new OutEmpty { t = Msg.InvRefresh });
+        public void SendMailboxClaim(string itemId) => Send(new OutMailboxClaim { itemId = itemId });
+        public void SendMailboxClaimAll() => Send(new OutEmpty { t = Msg.MailboxClaimAll });
+        public void SendMailboxView() => Send(new OutEmpty { t = Msg.MailboxView });
         public void SendQuestAccept(string questId) => Send(new OutQuest { t = Msg.QuestAccept, quest = questId });
         public void SendQuestComplete(string questId) => Send(new OutQuest { t = Msg.QuestComplete, quest = questId });
         public void SendQuestInteract() { /* NPC-Interaktion läuft über Quest-Annahme/-Abgabe */ }

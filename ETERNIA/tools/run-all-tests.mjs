@@ -1,0 +1,48 @@
+#!/usr/bin/env node
+/**
+ * ETERNIA · Sammelprüfung.
+ * Führt alle in dieser Umgebung ausführbaren Prüfungen nacheinander aus und
+ * fasst das Ergebnis zusammen. Was NICHT läuft, wird ausdrücklich benannt:
+ * Unity-Kompilierung, PlayMode-Tests, APK/AAB- und iOS-Builds.
+ */
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const suites = [
+  { name: 'Server-Kern (run-tests.js)', cmd: 'node', args: ['tests/run-tests.js'], cwd: path.join(ROOT, 'server') },
+  { name: 'Inventar/Item/Loot (inventory-tests.js)', cmd: 'node', args: ['tests/inventory-tests.js'], cwd: path.join(ROOT, 'server') },
+  { name: 'Formel-Parität C#↔JS (verify-formulas.mjs)', cmd: 'node', args: ['tools/verify-formulas.mjs'], cwd: ROOT },
+  { name: 'Client-Logik/Attribut-Parität (csharp-logic-tests.mjs)', cmd: 'node', args: ['tools/csharp-logic-tests.mjs'], cwd: ROOT },
+  { name: 'C#-Strukturprüfung (lint-csharp.mjs)', cmd: 'node', args: ['tools/lint-csharp.mjs'], cwd: ROOT }
+];
+
+const summary = [];
+for (const s of suites) {
+  console.log('\n' + '═'.repeat(70));
+  console.log('▶ ' + s.name);
+  console.log('═'.repeat(70));
+  const r = spawnSync(s.cmd, s.args, { cwd: s.cwd, stdio: 'inherit', env: process.env });
+  summary.push({ name: s.name, ok: r.status === 0, code: r.status });
+}
+
+console.log('\n' + '═'.repeat(70));
+console.log('ZUSAMMENFASSUNG');
+console.log('═'.repeat(70));
+for (const s of summary) console.log(`${s.ok ? '✅' : '❌'} ${s.name}`);
+
+const notRun = [
+  'Unity-6-Kompilierung (kein Unity im Container)',
+  'Unity PlayMode-/EditMode-Tests',
+  'Android-Build (APK/AAB) und iOS-Build',
+  'Gerätetests auf echten Handys',
+  'Laufzeitprüfung der UI-Prefabs (Szenen sind nicht Teil dieses Repos)',
+  'Icon-Assets (keine Art-Assets vorhanden — Platzhalter aktiv)'
+];
+console.log('\nNICHT AUSGEFÜHRT (ehrlich benannt):');
+notRun.forEach(n => console.log('  – ' + n));
+
+const failed = summary.filter(s => !s.ok);
+process.exit(failed.length ? 1 : 0);

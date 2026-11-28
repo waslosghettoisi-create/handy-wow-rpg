@@ -66,7 +66,12 @@ lint-csharp:      keine strukturellen Fehler (21 Dateien, 63 Typen)
 | `Scripts/Player/CharacterAnimator.cs` | Animator-Schicht | ⚠️ braucht Animations-Assets |
 | `Scripts/Enemies/EnemyManager.cs` | Server-Gegner in Szene, Pooling | ⚠️ unkompiliert |
 | `Scripts/UI/HudController.cs` | HUD an Server-Werte gebunden | ⚠️ unkompiliert |
-| `Scripts/UI/InventoryPanel.cs` | Inventar | ❌ **absichtlich unfertig**, zeigt „Item-DTO folgt" |
+| `Scripts/UI/InventoryPanel.cs` | vollständiges Inventar (Raster, Detailkarte, Aktionen, Filter, Sortieren) | ⚠️ unkompiliert |
+| `Scripts/UI/ConfirmDialog.cs` | Sicherheitsabfragen (Verkaufen/Wegwerfen/Reparieren) | ⚠️ unkompiliert |
+| `Scripts/UI/MailboxPanel.cs` | Postfach für Überlauf-Beute | ⚠️ unkompiliert |
+| `Scripts/Data/ItemData.cs` | Item-/Inventar-DTOs (JsonUtility-kompatibel) | ⚠️ unkompiliert |
+| `Scripts/Inventory/*.cs` | Modell, Tooltip, Icons, Slot-Buttons, StatsBar | ⚠️ unkompiliert, Logik geprüft |
+| `Scripts/Combat/AttributeRules.cs` | Vorschau-/Vergleichsrechnung | ✅ **Logik gegen Server geprüft** (6/6), ⚠️ nicht kompiliert |
 | `Scripts/Core/GameBootstrap.cs` | Start, Qualitätsprofil | ⚠️ unkompiliert |
 | `Scripts/Core/QualityProfile.cs` | 30-/60-FPS-Profile | ⚠️ Werte sind Schätzungen, keine Messungen |
 | `Scripts/World/WorldStreamer.cs` | addititives Kachel-Streaming | ⚠️ Gerüst |
@@ -89,6 +94,7 @@ Wenn das nicht klappt, sind die Szenen in 10 Minuten im Editor neu angelegt (Anl
 - Keine Dungeons/Raids/PvP/Auktionshaus/Berufe — Roadmap-Stufen 5–6
 - Keine Gildenverwaltung im Client (DB-Tabellen + Server-Grundgerüst vorhanden)
 - Kein Matchmaking
+- Keine Item-Icons (keine Art-Assets vorhanden, `IconLibrary` nutzt sichtbaren Platzhalter)
 - Keine Monetarisierung/IAP (erst nach Store-Setup sinnvoll)
 - Keine Client-Prediction (nur Server-Korrektur; Gerüst beschrieben)
 
@@ -99,7 +105,8 @@ Wenn das nicht klappt, sind die Szenen in 10 Minuten im Editor neu angelegt (Anl
    zu belastbaren Aussagen über den Client.
 2. `NativeWebSocket`-Paket hinzufügen, Server lokal starten, Verbindung prüfen (Login → Welt).
 3. Platzhalter-Assets durch echte ersetzen: siehe `05_ASSET_BESCHAFFUNG.md`.
-4. Item-DTO im Client fertigstellen (Inventar-Panel).
+4. ~~Item-DTO im Client fertigstellen~~ → erledigt in diesem Zyklus (siehe `06_INVENTAR_UND_ITEMS.md`);
+   offen bleibt das **Verbinden der Felder im Inspector** und der Compile-Lauf.
 5. Erste echte Geräte-Messung (FPS, Thermik, Akku) → Qualitätsprofile kalibrieren.
 6. Android-Build (APK) → interner Test. Danach iOS via Xcode.
 7. Erst dann Dungeons, PvP, Gilden ausbauen.

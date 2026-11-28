@@ -29,6 +29,8 @@ namespace Eternia.UI
 
         [Header("Panels")]
         public GameObject inventoryPanel;
+        [Tooltip("Taste zum Öffnen/Schließen des Inventars (mobil: unten rechts)")]
+        public Button inventoryButton;
         public TMP_Text toastLabel;
 
         [Header("Fähigkeiten")]
@@ -56,6 +58,12 @@ namespace Eternia.UI
             net.OnError += e => Toast("Fehler: " + e.reason);
             net.OnRejected += r => Toast(RejectedText(r));
             net.OnChat += c => Toast($"[{c.from}] {c.text}");
+
+            if (inventoryButton != null)
+                inventoryButton.onClick.AddListener(() =>
+                {
+                    if (InventoryPanel.Instance != null) InventoryPanel.Instance.Toggle();
+                });
         }
 
         void OnDestroy()
@@ -76,6 +84,15 @@ namespace Eternia.UI
             if (healthText) healthText.text = $"{s.hp} / {s.maxHp}";
             if (levelText) levelText.text = "Stufe " + s.level;
             if (goldText) goldText.text = s.gold.ToString("N0");
+
+            // Level/Klasse an das Inventar durchreichen (für Stufenwarnungen und Vorschau).
+            // Der Server setzt "cls" als Klassen-ID mit; ein unbekannter Wert fällt
+            // in ClassDefinition.Create auf einen neutralen Standard zurück.
+            if (InventoryPanel.Instance != null && InventoryPanel.Instance.Model != null)
+            {
+                InventoryPanel.Instance.Model.Level = s.level;
+                if (!string.IsNullOrEmpty(s.cls)) InventoryPanel.Instance.Model.ClassId = s.cls;
+            }
 
             cooldowns[0] = s.cooldowns != null && s.cooldowns.Length > 0 ? s.cooldowns[0] : 0f;
             cooldowns[1] = s.cooldowns != null && s.cooldowns.Length > 1 ? s.cooldowns[1] : 0f;
@@ -98,6 +115,8 @@ namespace Eternia.UI
             {
                 if (levelText) levelText.text = "Stufe " + snap.you.level;
                 if (goldText) goldText.text = snap.you.gold.ToString("N0");
+                if (InventoryPanel.Instance != null && InventoryPanel.Instance.Model != null)
+                    InventoryPanel.Instance.Model.Level = snap.you.level;
             }
         }
 
