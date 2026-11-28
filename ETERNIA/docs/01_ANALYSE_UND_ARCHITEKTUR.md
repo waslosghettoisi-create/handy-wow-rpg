@@ -42,10 +42,10 @@ Three.js r170, kein Build).
 
 | # | System | Umfang | Wiederverwendbarkeit in Unity |
 |---|---|---|---|
-| 1 | Startbildschirm + Klassenwahl | 3 Klassen (Krieger/Magier/Schurke) mit Werten, Icons, Beschreibung | **Daten 1:1** → `ClassDefinition`-Assets |
+| 1 | Startbildschirm + Klassenwahl | **8 Klassen** (Krieger, Paladin, Priester, Druide, Magier, Hexenmeister, Schurke, Jäger) mit Werten, Rollen, Beschreibung | **Daten 1:1** → `ClassDefinition` + `ClassBaseStats.cs` |
 | 2 | Bewegung | Joystick/Klick → Weltkoordinaten, Kamera-relativ, `clamp` auf ±66 | **Logik 1:1** → `PlayerMotor` |
 | 3 | Kamera | Feste isometrische Verfolgung (`height 19`, `dist 15`, `lerp`-Glättung, Shake) | **Parameter 1:1** → Cinemachine-Profile |
-| 4 | Klassen-Skills | 9 Skills (3 pro Klasse): Wirbelwind, Schildstoß, Kriegsschrei; Feuerball (AoE), Frostnova, Blinzeln; Wurfmesser, Schattenschritt, Giftklinge | **Mechanik 1:1** → `AbilityDefinition` + Server-Validierung |
+| 4 | Klassen-Skills | **24 Skills (3 pro Klasse)**: Wirbelwind/Schildstoß/Kriegsschrei · Heiliger Stoß/Weihe/Handauflegen · Wundersame Heilung/Erneuerung/Heiliges Licht · Verjüngung/Mondfeuer/Borkenhaut · Feuerball/Frostnova/Blinzeln · Schattenblitz/Verderbnis/Aderlass · Wurfmesser/Schattenschritt/Giftklinge · Gezielter Schuss/Salve/Fallenfalle | **Mechanik 1:1** → `AbilityDefinition` + Server-Validierung |
 | 5 | Ressourcen | Mana mit Regen 4.5/s, Cooldowns pro Slot, Cast-Lock 0.25 s | **Formeln 1:1** |
 | 6 | Kampf | Kegel-Angriff (Reichweite 2.8/3.2, Winkel 135°), Krit ×1.9, Rüstungsformel `arm/(arm+90)` | **Formeln 1:1** → `CombatFormulas` (server- und clientseitig identisch) |
 | 7 | Gegner | 4 Typen (Wolf, Skelett, Priester, Boss Nekromant), Aggro-Radius, Leash, Wandern, Trennung, Respawn 14–26 s, Boss mit Adds (max 4, alle 9 s) und 3er-Projektil-Fächer | **Daten + KI 1:1** → `EnemyDefinition`, Server-AI |
@@ -60,7 +60,7 @@ Three.js r170, kein Build).
 
 ### 1.2 Was der Prototyp **nicht** hat (echte Neubauten)
 
-Charaktereditor, 8 Klassen (nur 3 vorhanden), Talentbäume, Dungeons, Raids, PvP, Gilden,
+Charaktereditor, Talentbäume, Raids, PvP, Gilden, Berufe,
 Chat, Handel, Auktionshaus, Berufe, Multiplayer (der Prototyp ist reines Singleplayer-lokal),
 Tag-Nacht, Wetter, Instancing, Anti-Cheat, Monetarisierung.
 
@@ -194,7 +194,7 @@ Briefing beide Richtungen verlangt (Kap. 3 vs. Kap. 25).
 | **0** | Analyse, Architektur, Übernahmeplan | dieses Dokument | ✅ fertig |
 | **1** | Server-Kern: Auth, Zonen, Bewegung, Kampf, Loot, Quests, Chat/Gruppe | automatisierte Server-Tests grün | ✅ fertig, getestet |
 | **2** | Unity-Skelett: Boot, Motor, Kamera, Eingabe, Netzanbindung | Unity-Editor startet Zone | ⚠️ Code geliefert, **nicht kompilierbar hier** |
-| **3** | Charakter-Erstellung, 8 Klassen, Talente | – | ⬜ offen |
+| **3** | Charakter-Erstellung, 8 Klassen, Talente | 8 Klassen + 24 Skills ✅ | 🟡 Talente offen |
 | **4** | Asset-Pipeline, echtes Startgebiet | – | ⬜ offen (Assets nötig) |
 | **5** | Instanzen: 3er/5er-Dungeon | – | ⬜ offen |
 | **6** | PvP, Gilden, Auktionshaus | – | ⬜ offen |

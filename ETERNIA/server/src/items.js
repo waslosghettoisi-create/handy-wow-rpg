@@ -59,7 +59,16 @@ export const RARITY_BY_ID = Object.fromEntries(RARITIES.map(r => [r.id, r]));
    ========================================================= */
 
 /** Primärattribut je Klasse — beeinflusst, wie stark ein Attribut auf Schaden wirkt. */
-export const PRIMARY_ATTRIBUTE = { warrior: 'strength', mage: 'intelligence', rogue: 'agility' };
+/**
+ * Primärattribut je Klasse — bestimmt den 0,6-Bonus in deriveStats().
+ * Seit Zyklus 4 für alle 8 Klassen gepflegt (vorher nur die 3 Prototyp-Klassen,
+ * wodurch Paladin/Priester/Druide/Jäger/Hexenmeister den Bonus gar nicht bekamen).
+ */
+export const PRIMARY_ATTRIBUTE = {
+  warrior: 'strength', paladin: 'strength',
+  mage: 'intelligence', warlock: 'intelligence', priest: 'intelligence', druid: 'intelligence',
+  rogue: 'agility', hunter: 'agility'
+};
 
 /**
  * Gewichtung der Attribute auf die abgeleiteten Werte.

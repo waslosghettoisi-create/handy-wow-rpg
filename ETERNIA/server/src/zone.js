@@ -209,6 +209,9 @@ export class ZoneServer {
       xp: p.xp, xpNext: xpNeeded(p.level), hp: p.hp, mp: p.mp, maxHp: p.maxHp, maxMp: p.stats.mp,
       gold: p.gold, stats: p.stats, potions: p.potions, quests: p.quests, kills: p.kills, dead: p.dead,
       cooldowns: p.cooldowns, buff: p.buff,
+      hots: (p.hots || []).map(h => ({ remaining: Math.round(h.remaining * 10) / 10, perSecond: h.perSecond })),
+      barkskin: p.barkskin ? Math.round(p.barkskin.time * 10) / 10 : 0,
+      instanceId: p.instanceId || null,
       inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }),
       mailboxCount: p.mailbox.length
     };
@@ -406,6 +409,149 @@ export class ZoneServer {
         for (const e of near(4)) result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.6, { burn: 1 }));
         break;
       }
+      /* ---------- Zyklus 4: Paladin ---------- */
+      case 'holystrike': {
+        const target = this.nearestEnemy(player, 4.5);
+        if (target) {
+          player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 1.8));
+        }
+        // Heiliger Stoß heilt zusätzlich leicht (Tank-Sustain)
+        result.heal = this.healPlayer(player, player.maxHp * 0.06);
+        break;
+      }
+      case 'consecration': {
+        // Weihe: Flächenschaden um den Spieler + Gruppe heilen
+        for (const e of near(5)) result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.9));
+        result.groupHeal = this.healGroup(player, player.maxHp * 0.08, 25);
+        break;
+      }
+      case 'layhands': {
+        // Handauflegen: stärkste Heilung im Spiel, heilt das schwächste Gruppenmitglied
+        const ally = this.lowestHealthAlly(player, 30) || player;
+        const amount = Math.round(ally.maxHp * 0.55);
+        const healed = this.healPlayer(ally, amount);
+        result.healTarget = { id: ally.id, name: ally.name, amount: healed };
+        break;
+      }
+
+      /* ---------- Zyklus 4: Priester ---------- */
+      case 'mend': {
+        const ally = this.lowestHealthAlly(player, 30) || player;
+        const healed = this.healPlayer(ally, player.stats.dmg * 3.2 + ally.maxHp * 0.08);
+        result.healTarget = { id: ally.id, name: ally.name, amount: healed };
+        break;
+      }
+      case 'renew': {
+        // Erneuerung: Heilung über Zeit (HoT)
+        const ally = this.lowestHealthAlly(player, 30) || player;
+        this.applyHealOverTime(ally, ally.maxHp * 0.05, 8, player);
+        result.hot = { id: ally.id, name: ally.name, seconds: 8 };
+        break;
+      }
+      case 'smite': {
+        const target = this.nearestEnemy(player, 12);
+        if (target) {
+          player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 2.2));
+        }
+        break;
+      }
+
+      /* ---------- Zyklus 4: Druide ---------- */
+      case 'rejuvenation': {
+        const ally = this.lowestHealthAlly(player, 30) || player;
+        this.applyHealOverTime(ally, ally.maxHp * 0.06, 10, player);
+        result.hot = { id: ally.id, name: ally.name, seconds: 10 };
+        break;
+      }
+      case 'moonfire': {
+        const target = this.nearestEnemy(player, 13);
+        if (target) {
+          player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 1.7, { burn: 1 }));
+        }
+        break;
+      }
+      case 'barkskin': {
+        // Borkenhaut: Schadensreduktion für sich selbst und die Gruppe
+        for (const ally of this.groupAllies(player, 30)) {
+          ally.barkskin = { time: 8, reduction: 0.3 };
+        }
+        player.barkskin = { time: 8, reduction: 0.3 };
+        result.buff = { id: 'barkskin', seconds: 8 };
+        break;
+      }
+
+      /* ---------- Zyklus 4: Jäger ---------- */
+      case 'aimedshot': {
+        const target = this.nearestEnemy(player, 16);
+        if (target) {
+          player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 2.9));
+        }
+        break;
+      }
+      case 'multishot': {
+        const target = this.nearestEnemy(player, 14);
+        if (target) {
+          player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+          // Kegel von 60° auf bis zu 4 Ziele
+          for (const e of [...this.enemies.values()]) {
+            if (e.dead || !this.canTarget(player, e)) continue;
+            const d = Math.hypot(e.x - player.x, e.z - player.z);
+            if (d > 14) continue;
+            const a = Math.atan2(e.x - player.x, e.z - player.z);
+            let diff = Math.abs(((a - player.facing + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+            if (diff > Math.PI / 6) continue;
+            result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.9));
+          }
+        }
+        break;
+      }
+      case 'trapsnare': {
+        // Falle: verlangsamt und verwundet Gegner am Boden
+        const target = this.nearestEnemy(player, 10);
+        if (target) {
+          for (const e of [...this.enemies.values()]) {
+            if (e.dead || !this.canTarget(player, e)) continue;
+            if (Math.hypot(e.x - target.x, e.z - target.z) > 3.0) continue;
+            result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.5, { slow: 5, stun: 0.6 }));
+          }
+        }
+        break;
+      }
+
+      /* ---------- Zyklus 4: Hexenmeister ---------- */
+      case 'shadowbolt': {
+        const target = this.nearestEnemy(player, 13);
+        if (target) {
+          player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 2.4));
+        }
+        break;
+      }
+      case 'corruption': {
+        const target = this.nearestEnemy(player, 12);
+        if (target) {
+          // Verderbnis: starker Schaden über Zeit
+          target.burn = Math.max(target.burn, 9);
+          target.burnDps = Math.max(target.burnDps, Math.round(player.stats.dmg * 0.45));
+          result.effects.push({ enemyId: target.id, dmg: 0, crit: false, hp: Math.round(Math.max(0, target.hp)), dot: 9 });
+        }
+        break;
+      }
+      case 'lifeDrain': {
+        const target = this.nearestEnemy(player, 10);
+        if (target) {
+          const hit = this.damageEnemy(player, target, player.stats.dmg * 1.6);
+          if (hit) {
+            result.effects.push(hit);
+            result.heal = this.healPlayer(player, hit.dmg * 0.6);
+          }
+        }
+        break;
+      }
       default:
         return { ok: false, reason: 'not_implemented' };
     }
@@ -555,6 +701,48 @@ export class ZoneServer {
     player.settleDirty = true;
   }
 
+  /* ================= GRUPPEN-HEILUNG (Zyklus 4) ================= */
+
+  /** Alle Spieler derselben Umgebung (Hauptwelt oder gleiche Instanz) im Umkreis. */
+  groupAllies(player, radius = 30) {
+    const out = [];
+    for (const p of this.players.values()) {
+      if (p === player || p.dead) continue;
+      if ((p.instanceId || null) !== (player.instanceId || null)) continue;
+      if (Math.hypot(p.x - player.x, p.z - player.z) > radius) continue;
+      out.push(p);
+    }
+    return out;
+  }
+
+  /** Verbündeter mit dem niedrigsten Lebensanteil (für gezielte Heilung). */
+  lowestHealthAlly(player, radius = 30) {
+    let best = null, bestFrac = Infinity;
+    for (const p of this.groupAllies(player, radius)) {
+      const frac = p.maxHp > 0 ? p.hp / p.maxHp : 1;
+      if (frac < bestFrac) { bestFrac = frac; best = p; }
+    }
+    return best;
+  }
+
+  /** Heilung an alle Verbündeten; gibt die tatsächlich geheilte Gesamtmenge zurück. */
+  healGroup(player, amountEach, radius = 25) {
+    let total = 0;
+    for (const ally of this.groupAllies(player, radius)) total += this.healPlayer(ally, amountEach);
+    return total;
+  }
+
+  /** Heilung über Zeit (HoT) — wirkt serverseitig im Tick. */
+  applyHealOverTime(target, perSecond, seconds, source = null) {
+    target.hots = target.hots || [];
+    target.hots.push({
+      perSecond: Math.max(1, Math.round(perSecond)),
+      remaining: seconds,
+      sourceId: source ? source.id : null
+    });
+    this.emitTo(target, { t: 'hot_applied', seconds, perSecond: Math.round(perSecond) });
+  }
+
   healPlayer(player, amount) {
     const before = player.hp;
     player.hp = Math.min(player.maxHp, player.hp + amount);
@@ -565,7 +753,11 @@ export class ZoneServer {
 
   hurtPlayer(player, rawDamage) {
     if (player.dead) return 0;
-    const dmg = mitigate(rawDamage, player.stats.arm);
+    let dmg = mitigate(rawDamage, player.stats.arm);
+    // Borkenhaut reduziert den Schaden prozentual (nach Rüstung)
+    if (player.barkskin && player.barkskin.time > 0) {
+      dmg = Math.max(1, Math.round(dmg * (1 - player.barkskin.reduction)));
+    }
     player.hp = Math.max(0, player.hp - dmg);
     player.combatTimer = 5;
     player.inCombat = true;
@@ -917,6 +1109,25 @@ export class ZoneServer {
       if (p.combatTimer > 0) {
         p.combatTimer -= dt;
         if (p.combatTimer <= 0) p.inCombat = false;
+      }
+      // Heilung über Zeit (Priester/Druide)
+      if (p.hots && p.hots.length) {
+        let healed = 0;
+        for (const hot of p.hots) {
+          const take = Math.min(dt, hot.remaining);
+          healed += hot.perSecond * take;
+          hot.remaining -= dt;
+        }
+        p.hots = p.hots.filter(h => h.remaining > 0);
+        if (healed > 0) {
+          p.hp = Math.min(p.maxHp, p.hp + healed);
+          p.combatTimer = Math.max(p.combatTimer, 2);
+        }
+      }
+      // Borkenhaut (Druide): zeitlich begrenzte Schadensreduktion
+      if (p.barkskin) {
+        p.barkskin.time -= dt;
+        if (p.barkskin.time <= 0) p.barkskin = null;
       }
       if (!p.inCombat) p.hp = Math.min(p.maxHp, p.hp + HP_REGEN * dt);
     }

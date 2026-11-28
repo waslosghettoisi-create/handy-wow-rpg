@@ -1060,6 +1060,46 @@ await test('E2E: Boss-Kampf und Abschluss über echte Verbindung', async () => {
   client.close();
 });
 
+await test('E2E: Sichtbarkeit — Instanzspieler erscheinen nicht in der Hauptwelt', async () => {
+  const a = await loginAs('dgvisa');
+  const b = await loginAs('dgvisb');
+
+  // A betritt eine Instanz
+  a.client.inbox.length = 0;
+  send(a.client, { t: 'dungeon_create', dungeon: 'katakomben', difficulty: 'normal' });
+  const created = await next(a.client, m => m.t === 'dungeon_created' || m.t === 'action_rejected');
+  assert.equal(created.t, 'dungeon_created', 'Ablehnung: ' + created.reason);
+  const nameA = created.instance.members[0].name;
+
+  // B bleibt in der Hauptwelt und beobachtet den Zustandsstrom
+  await new Promise(r => setTimeout(r, 400));
+  const statesB = b.client.inbox.filter(m => m.t === 'state');
+  assert.ok(statesB.length > 0, 'B muss Zustandspakete erhalten');
+  const seesA = statesB.some(st => (st.players || []).some(p => p.name === nameA));
+  assert.equal(seesA, false, 'Hauptwelt darf Instanzspieler NICHT sehen');
+
+  // Und A sieht keine Hauptwelt-Gegner
+  const statesA = a.client.inbox.filter(m => m.t === 'state');
+  assert.ok(statesA.length > 0, 'A muss Zustandspakete erhalten');
+  const worldEnemy = [...server.zone.enemies.values()].find(e => !e.instanceId);
+  const seesWorldEnemy = statesA.some(st => (st.enemies || []).some(e => e.id === worldEnemy.id));
+  assert.equal(seesWorldEnemy, false, 'Instanz darf Hauptwelt-Gegner NICHT sehen');
+  // Die Instanz startet erst nach "bereit" + Start durch den Leader.
+  send(a.client, { t: 'dungeon_ready', ready: true });
+  await next(a.client, 'dungeon_info');
+  send(a.client, { t: 'dungeon_start' });
+  await next(a.client, 'dungeon_started');
+  await new Promise(r => setTimeout(r, 400));
+  a.client.inbox.length = 0;
+  await new Promise(r => setTimeout(r, 400));
+  const ownEnemies = a.client.inbox.filter(m => m.t === 'state')
+    .some(st => (st.enemies || []).length > 0);
+  assert.equal(ownEnemies, true, 'Instanz muss ihre eigenen Gegner sehen');
+
+  a.client.close(); b.client.close();
+  note('B sieht A nicht, A sieht keine Hauptwelt-Gegner, aber eigene');
+});
+
 await test('E2E: Reconnect führt zurück in die laufende Instanz', async () => {
   const { client } = await loginAs('dgrec');
   client.inbox.length = 0;

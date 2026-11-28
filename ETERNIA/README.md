@@ -17,27 +17,28 @@ Chat, Gruppen, Persistenz und Anti-Cheat-Log.
 ```bash
 cd server
 npm install
-npm test                # 40 Server-Tests, echte WebSocket-Clients, echte SQLite-DB
+npm test                # 43 Server-Tests, echte WebSocket-Clients, echte SQLite-DB
 npm run test:inventory  # 61 Inventar-/Item-/Loot-Tests
-npm run test:dungeon    # 55 Dungeon-/Instanz-/Boss-/Matchmaking-Tests
+npm run test:dungeon    # 56 Dungeon-/Instanz-/Boss-/Matchmaking-Tests
 node bin/start.js       # Port 8080 (reiner Game-Server)
 node bin/dev-server.js  # Port 8080 + Live-Konsole im Browser + /health
 ```
 
 ```
-40/40  Server-Tests grün          (Formeln, Zone, Kampf, KI, Boss, Auth, DB, 2-Client-E2E)
+43/43  Server-Tests grün          (Formeln, Zone, Kampf, KI, Boss, Auth, DB, 2-Client-E2E)
 61/61  Inventar-Suite grün        (Item-Modell, Ops, Ausrüstung, Verkauf, Loot, Gruppenloot,
                                   Überlauf/Postfach, Persistenz, Migration, Reconnect, Manipulation)
-55/55  Dungeon-Suite grün        (5 Dungeons, 4 Schwierigkeiten, Bossphasen/Enrage/Reset,
+56/56  Dungeon-Suite grün        (5 Dungeons, 4 Schwierigkeiten, Bossphasen/Enrage/Reset,
                                   Instanz-Isolation, Gruppenloot, Persistenz, Neustart,
-                                  Reconnect, Matchmaking, Manipulationsversuche)
+                                  Reconnect, Rollen-Matchmaking, Manipulationsversuche)
 13/13  Formel-Paritäten grün      (C# ↔ JS: XP-Kurve, Rüstung, Krit, Stats, Item-Score)
  8/8   Dungeon-Protokoll grün     (Server-Ereignisse ↔ C#-Empfänger, Feldnamen)
- 6/6   Client-Logiktests grün     (C#-Attributformel 1:1 gegen den Server, 360 Stichproben)
-       statische C#-Prüfung ok    (30 Dateien, 95 Typen — aber NICHT kompiliert)
+ 7/7   Client-Logiktests grün     (C#-Attributformel 1:1 gegen den Server, 960 Stichproben,
+                                  Rollen + Primärattribute aller 8 Klassen)
+       statische C#-Prüfung ok    (41 Dateien, 155 Typen — aber NICHT kompiliert)
 ```
 
-Alles auf einmal: `npm test` im Ordner `ETERNIA/` (führt alle fünf Prüfungen aus) — am Ende
+Alles auf einmal: `npm test` im Ordner `ETERNIA/` (führt alle sieben Prüfungen aus) — am Ende
 steht eine ehrliche Liste, was **nicht** ausgeführt wurde (Unity-Compile, Builds, Geräte).
 
 ## Was als Code vorliegt, aber hier nicht kompiliert wurde
@@ -45,7 +46,8 @@ steht eine ehrliche Liste, was **nicht** ausgeführt wurde (Unity-Compile, Build
 `unity/ETERNIA/` ist ein Unity-6-Projekt (URP, Input System, Cinemachine, Addressables,
 IL2CPP/ARM64, minSdk 26): Bewegung, Server-Korrektur, Kamera-Umschaltung
 (Third-Person ↔ Isometric), Gegner-Spiegelung mit Pooling, HUD an Serverwerte gebunden,
-Klassen-/Fähigkeits-/Item-/Quest-Daten, Qualitätsprofile 30/60 FPS, Welt-Streaming-Gerüst.
+**8 Klassen** mit 24 Fähigkeiten (inkl. Gruppenheilung, Heilung über Zeit, Schadensreduktion),
+Item-/Quest-Daten, Qualitätsprofile 30/60 FPS, Welt-Streaming-Gerüst.
 
 **Der erste echte Compile-Lauf muss bei dir passieren** — Anleitung: `docs/04_BUILD_ANLEITUNG.md`.
 

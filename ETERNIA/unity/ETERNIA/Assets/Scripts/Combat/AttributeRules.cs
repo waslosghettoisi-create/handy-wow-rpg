@@ -21,11 +21,20 @@ namespace Eternia.Combat
         public const float CritPerAgility = 0.0009f;
         public const float ArmorPerAgility = 0.2f;
 
+        /// <summary>
+        /// Primärattribut je Klasse (0,6-Bonus in der Schadensformel).
+        /// Muss identisch zu PRIMARY_ATTRIBUTE in server/src/items.js sein.
+        /// </summary>
         public static string PrimaryAttribute(string classId) => classId switch
         {
             "warrior" => "strength",
+            "paladin" => "strength",
             "mage" => "intelligence",
+            "warlock" => "intelligence",
+            "priest" => "intelligence",
+            "druid" => "intelligence",
             "rogue" => "agility",
+            "hunter" => "agility",
             _ => "strength"
         };
 

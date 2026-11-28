@@ -1,6 +1,6 @@
 # ETERNIA — Umsetzungsstand (ehrlich, prüfbar)
 
-> Letzte Aktualisierung: erster Entwicklungszyklus.
+> Letzte Aktualisierung: vierter Entwicklungszyklus (8 Klassen, Heilung, Rollen-Matchmaking).
 > Jede Zeile hat einen Status. `✅ getestet` heißt: ein Test in diesem Repo lief durch.
 > `⚠️ ungetestet` heißt: Code existiert, konnte hier aber nicht ausgeführt/kompiliert werden.
 
@@ -8,7 +8,9 @@
 
 | Was | Status |
 |---|---|
-| Server spielbar (Auth, Welt, Kampf, Quests, Loot, Chat, Gruppen) | ✅ implementiert, **39/39 Tests grün** |
+| Server spielbar (Auth, Welt, Kampf, Quests, Loot, Chat, Gruppen) | ✅ implementiert, **43/43 Tests grün** |
+| Inventar/Items/Loot/Postfach | ✅ implementiert, **61/61 Tests grün** |
+| Dungeons/Instanzen/Bosse/Matchmaking | ✅ implementiert, **56/56 Tests grün** |
 | Formeln Client↔Server identisch | ✅ **13/13 Paritätsprüfungen grün** |
 | Unity-Projekt (C#, Szenen, Settings) | ⚠️ Code geliefert, **hier nicht kompilierbar** (kein Unity) |
 | Android-APK / AAB | ❌ **nicht gebaut** (kein Unity, kein Android SDK) |
@@ -23,17 +25,24 @@ exakte Anleitung, wie daraus auf einem Rechner mit Unity 6 die APK wird (`04_BUI
 ## 1. Verifizierte Tests (nachvollziehbar ausführen)
 
 ```bash
-cd ETERNIA/server && npm install && npm test      # 39 Tests: Formeln, Zone, Auth, DB, 2 Clients E2E
+cd ETERNIA/server && npm test                     # 43 Kern + 61 Inventar + 56 Dungeon
 cd ETERNIA && node tools/verify-formulas.mjs      # 13 Formel-Paritäten C# ↔ JS
+cd ETERNIA && node tools/dungeon-protocol-tests.mjs  # 8 Protokoll-Paritäten Dungeon
+cd ETERNIA && node tools/csharp-logic-tests.mjs   # 7 Client-Logik-/Attributparitäten
 cd ETERNIA && node tools/lint-csharp.mjs          # statische C#-Strukturprüfung (kein Compiler!)
+cd ETERNIA && node tools/run-all-tests.mjs        # alles zusammen
 ```
 
 Aktuelles Ergebnis dieser drei Läufe:
 
 ```
-server:           39/39 Tests grün
+server:           43/43 Tests grün
+inventory:        61/61 Tests grün
+dungeon:          56/56 Tests grün
 verify-formulas:  13/13 grün
-lint-csharp:      keine strukturellen Fehler (21 Dateien, 63 Typen)
+dungeon-protocol: 8/8 grün
+csharp-logic:     7/7 grün (960 Attributvergleiche über 8 Klassen)
+lint-csharp:      keine strukturellen Fehler (41 Dateien, 155 Typen)
 ```
 
 ### Was die Server-Tests wirklich abdecken
@@ -41,7 +50,7 @@ lint-csharp:      keine strukturellen Fehler (21 Dateien, 63 Typen)
 - **Formeln**: XP-Kurve, Rüstungsformel, Krit ×1.9, Statwachstum, Item-Score, Loot-Validität (200 Zufallsitems)
 - **Bewegung**: legitimer Schritt, Speed-Hack-Ablehnung + Client-Korrektur, Weltgrenze
 - **Kampf**: Angriffskegel (Gegner hinter dem Spieler wird *nicht* getroffen), Cooldowns, Manakosten,
-  alle 9 Skills aller 3 Klassen
+  alle 24 Skills aller 8 Klassen (inkl. Gruppenheilung, HoT, Schadensreduktion)
 - **Progression**: Level-Up mit voller Heilung, Maximallevel 100, verlustfreie XP über mehrere Stufen
 - **Quests**: Kette annehmen → töten → abgeben, Abgabe ohne Fortschritt wird abgelehnt
 - **Loot/Inventar**: Auto-Equip nach Score, 14er-Grenze, serverseitige Item-Erzeugung
@@ -71,7 +80,8 @@ lint-csharp:      keine strukturellen Fehler (21 Dateien, 63 Typen)
 | `Scripts/UI/MailboxPanel.cs` | Postfach für Überlauf-Beute | ⚠️ unkompiliert |
 | `Scripts/Data/ItemData.cs` | Item-/Inventar-DTOs (JsonUtility-kompatibel) | ⚠️ unkompiliert |
 | `Scripts/Inventory/*.cs` | Modell, Tooltip, Icons, Slot-Buttons, StatsBar | ⚠️ unkompiliert, Logik geprüft |
-| `Scripts/Combat/AttributeRules.cs` | Vorschau-/Vergleichsrechnung | ✅ **Logik gegen Server geprüft** (6/6), ⚠️ nicht kompiliert |
+| `Scripts/Combat/AttributeRules.cs` | Vorschau-/Vergleichsrechnung | ✅ **Logik gegen Server geprüft** (7/7), ⚠️ nicht kompiliert |
+| `Scripts/Combat/ClassBaseStats.cs` | Basiswerte + Rollen der 8 Klassen | ✅ **Parität gegen `config.js` geprüft**, ⚠️ nicht kompiliert |
 | `Scripts/Core/GameBootstrap.cs` | Start, Qualitätsprofil | ⚠️ unkompiliert |
 | `Scripts/Core/QualityProfile.cs` | 30-/60-FPS-Profile | ⚠️ Werte sind Schätzungen, keine Messungen |
 | `Scripts/World/WorldStreamer.cs` | addititives Kachel-Streaming | ⚠️ Gerüst |
@@ -97,17 +107,17 @@ Wenn das nicht klappt, sind die Szenen in 10 Minuten im Editor neu angelegt (Anl
 | `server/src/dungeons/bosses.js` | ✅ 10 Muster-Module, Phasen, Enrage, Vorwarnungen |
 | `server/src/dungeons/instances.js` | ✅ Instanzen, Fortschritt, Loot, Wipe-Reset, Manager, Lobby |
 | `server/src/{server,zone,store,social}.js` | ✅ 9 neue Nachrichten, Instanz-Isolation, 3 Tabellen, Gruppen-Kopplung |
-| `server/tests/dungeon-tests.js` | ✅ **55/55 grün** (echte WebSocket-E2E enthalten) |
+| `server/tests/dungeon-tests.js` | ✅ **56/56 grün** (echte WebSocket-E2E enthalten) |
 | `Scripts/Dungeons/*.cs` | ⚠️ unkompiliert: DTOs, Client, 8 UI-Komponenten |
 | `tools/dungeon-protocol-tests.mjs` | ✅ 8/8 (Server-Ereignisse ↔ C#-Empfänger) |
 | Dungeon-3D-Assets | ❌ nicht vorhanden (keine Art-Assets in dieser Umgebung) |
 
 ## 3. Bewusst NICHT gebaut (keine Fake-Funktionen)
 
-- Kein Charaktereditor, keine 8 Klassen (3 implementiert), keine Talentbäume
+- Kein Charaktereditor, keine Talentbäume (**8 Klassen sind implementiert und getestet**)
 - Keine Dungeons/Raids/PvP/Auktionshaus/Berufe — Roadmap-Stufen 5–6
 - Keine Gildenverwaltung im Client (DB-Tabellen + Server-Grundgerüst vorhanden)
-- ~~Kein Matchmaking~~ → einfache Gruppensuche + Auto-Zuweisung vorhanden (kein Skill-/Rollen-Matchmaking)
+- ~~Kein Matchmaking~~ → Gruppensuche + Auto-Zuweisung **mit Rollenauswahl** (1 Tank, 1 Heiler, Rest DPS) vorhanden; kein Skill-Gearscore-Matchmaking
 - Keine Item-Icons (keine Art-Assets vorhanden, `IconLibrary` nutzt sichtbaren Platzhalter)
 - Keine Monetarisierung/IAP (erst nach Store-Setup sinnvoll)
 - Keine Client-Prediction (nur Server-Korrektur; Gerüst beschrieben)

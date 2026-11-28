@@ -8,7 +8,7 @@
 
 | Asset | Menge | Quelle | Lizenz |
 |---|---|---|---|
-| Spieler-Modell + Rüstungssets | 3 Klassen × 2 Rüstungen | Synty **POLYGON – Fantasy Kingdom** / **RPG Heroes** | Asset-Store (kommerziell) |
+| Spieler-Modell + Rüstungssets | 8 Klassen × 2 Rüstungen | Synty **POLYGON – Fantasy Kingdom** / **RPG Heroes** | Asset-Store (kommerziell) |
 | Gegner-Modelle | Wolf, Skelett, Priester, Nekromant | Synty **POLYGON Dungeons**, Quaternius Monster Pack | Store / CC0 |
 | Animationen (Idle, Run, Attack, Cast, Dodge, Hit, Death) | 7 Zustände je Figur | **Mixamo** (frei), Kevin Iglesias Humanoid Animations | Mixamo-Bedingungen |
 | Umgebung Startzone | Bäume, Felsen, Ruinen, Lagerfeuer | Synty POLYGON, Kenney Nature Kit | Store / CC0 |

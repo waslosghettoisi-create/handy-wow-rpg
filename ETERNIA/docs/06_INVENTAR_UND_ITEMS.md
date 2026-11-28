@@ -45,7 +45,7 @@ ATTRIBUTE_SCALING = { damagePerStrength 0.4, damagePerIntelligence 0.3, damagePe
 ```
 
 Parität wird automatisch geprüft: `tools/csharp-logic-tests.mjs` liest die Konstanten
-**aus der C#-Datei** und vergleicht 360 Stichproben (3 Klassen × Level 1–100 × Zufallssets)
+**aus den C#-Dateien** (Klassenbasis + Primärattribut) und vergleicht 960 Stichproben (8 Klassen × Level 1–100 × Zufallssets)
 gegen `deriveStats()` des Servers.
 
 ## 2. Server-Autorität
@@ -140,10 +140,10 @@ Bestätigungsdialog. Fehlt der Dialog in der Szene, wird die Aktion **nicht** au
 
 | Suite | Ergebnis | Inhalt |
 |---|---|---|
-| `server/tests/run-tests.js` | **40/40** | Kern: Formeln, Zone, Kampf, KI, Boss, Auth, DB, 2-Client-E2E, Stufenanforderung, 48 Plätze |
+| `server/tests/run-tests.js` | **43/43** | Kern: Formeln, Zone, Kampf, KI, Boss, Auth, DB, 2-Client-E2E, Stufenanforderung, 48 Plätze |
 | `server/tests/inventory-tests.js` | **61/61** | Item-Modell/Validierung, Inventar-Ops, Ausrüstung+Wirkung, Verkauf/Verbrauch/Überlauf, Loot+Duplikate, Zonen-Aktionen, Gruppenloot, Persistenz/Migration, WebSocket-E2E, Manipulationsversuche, Reconnect |
 | `tools/verify-formulas.mjs` | **13/13** | C#↔JS-Formelparität (XP, Rüstung, Krit, Stats, Item-Score) |
-| `tools/csharp-logic-tests.mjs` | **6/6** | Attributkonstanten, Klassenbasis, 360 Stichproben, Kaputt-Halbierung, Vergleichsfunktion |
+| `tools/csharp-logic-tests.mjs` | **7/7** | Attributkonstanten, Klassenbasis + Rollen (8 Klassen), 960 Stichproben, Kaputt-Halbierung, Vergleichsfunktion |
 | `tools/lint-csharp.mjs` | ok | 30 Dateien, 95 Typen, keine strukturellen Fehler |
 
 Sammellauf: `cd ETERNIA && npm test` (bzw. `node tools/run-all-tests.mjs`).

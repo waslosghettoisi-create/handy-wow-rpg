@@ -19,6 +19,7 @@ import { scaleMob, scaleBoss, completionReward, bossLootPlan } from './scaling.j
 import { BossController } from './bosses.js';
 import { makeEquipment } from '../items.js';
 import { rollLoot } from '../inventory.js';
+import { CLASS_ROLES } from '../config.js';
 
 let instSeq = 1;
 let mobSeq = 1;
@@ -760,6 +761,7 @@ export class DungeonInstance {
       leader: this.leaderCharId,
       maxGroupSize: this.maxGroupSize,
       members: [...this.members.values()],
+      roles: rolesOf([...this.members.values()]),
       room: this.roomView(),
       boss: this.bossController ? this.bossController.view() : null,
       groundEffects: this.groundEffects.map(e => ({
@@ -815,9 +817,23 @@ function MOB_TEMPLATE(type) {
   return tpl;
 }
 
-/** Rollen für die Gruppensuche (Tank/Heiler/DPS). */
+/**
+ * Rollen für die Gruppensuche (Tank/Heiler/DPS).
+ * Quelle ist die Serverkonfiguration (CLASS_ROLES), damit eine neue Klasse
+ * automatisch die richtige Rolle bekommt und Client/Server nicht auseinanderlaufen.
+ */
 export function roleOf(cls) {
-  return cls === 'warrior' ? 'tank' : 'dps';
+  return CLASS_ROLES[cls] || 'dps';
+}
+
+/** Rollenübersicht einer Instanz (für die Gruppenanzeige und Matchmaking-Prüfung). */
+export function rolesOf(members) {
+  const out = { tank: 0, healer: 0, dps: 0 };
+  for (const m of members) {
+    const role = m.role || roleOf(m.cls);
+    out[role] = (out[role] || 0) + 1;
+  }
+  return out;
 }
 
 /* =========================================================
@@ -1054,7 +1070,21 @@ export class DungeonManager {
     const pool = entry.entries.filter(e => now - e.at < 10 * 60 * 1000);
     if (pool.length === 0) return { ok: false, reason: 'no_candidates' };
 
-    const group = pool.slice(0, maxSize);
+    // Zusammensetzung: bevorzugt 1 Tank, 1 Heiler, Rest DPS.
+    // Reicht die Auswahl nicht, wird aufgefüllt — niemand wartet ewig.
+    const picked = [];
+    const takeRole = role => {
+      const idx = pool.findIndex(e => !picked.includes(e) && (e.role || roleOf(e.cls)) === role);
+      if (idx >= 0 && picked.length < maxSize) picked.push(pool[idx]);
+    };
+    takeRole('tank');
+    takeRole('healer');
+    for (const e of pool) {
+      if (picked.length >= maxSize) break;
+      if (!picked.includes(e)) picked.push(e);
+    }
+    if (picked.length === 0) return { ok: false, reason: 'no_candidates' };
+    const group = picked;
     const created = this.create({ dungeonId, difficulty, leaderCharId: group[0].charId });
     if (!created.ok) return created;
     const inst = created.instance;

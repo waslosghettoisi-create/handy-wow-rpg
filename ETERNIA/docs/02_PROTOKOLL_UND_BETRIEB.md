@@ -22,7 +22,7 @@ Für Produktion: TLS-Terminator (Caddy/nginx) davor, `systemd`-Unit, `pg_dump`-B
 | `register` | `username`, `password` | Konto anlegen (3–20 Zeichen, a-z0-9_, Passwort ≥ 6) |
 | `login` | `username`, `password` | Anmelden, liefert Token + Charakterliste |
 | `resume` | `token` | Reconnect ohne Passwort |
-| `create_character` | `name`, `cls` | Charakter (Klasse: warrior/mage/rogue) |
+| `create_character` | `name`, `cls` | Charakter. Klassen: `warrior` (Tank), `paladin` (Tank), `priest` (Heiler), `druid` (Heiler), `mage` (DPS), `warlock` (DPS), `rogue` (DPS), `hunter` (DPS) |
 | `select_character` | `characterId` | Welt betreten |
 | `move` | `x`, `z`, `dt` | Zielposition (Server prüft Geschwindigkeit) |
 | `attack` | – | Grundangriff im 135°-Kegel |

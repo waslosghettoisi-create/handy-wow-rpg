@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
-import { CLASSES } from '../server/src/config.js';
+import { CLASSES, CLASS_ROLES } from '../server/src/config.js';
 
 // Klassenbasiswerte werden AUS DER C#-DATEI gelesen, nicht im Test nachgebaut.
 const csClass = fs.readFileSync(path.join(path.resolve(new URL('.', import.meta.url).pathname, '..'),
@@ -39,6 +39,18 @@ import { deriveStats, emptyInventoryState, makeEquipment } from '../server/src/i
 
 const ROOT = path.resolve(new URL('.', import.meta.url).pathname, '..');
 const cs = fs.readFileSync(path.join(ROOT, 'unity/ETERNIA/Assets/Scripts/Combat/AttributeRules.cs'), 'utf8');
+
+/**
+ * Liest PrimaryAttribute() aus AttributeRules.cs. So prüft der Test wirklich,
+ * dass Unity und Server dieselbe Zuordnung haben — statt sie nachzubauen.
+ */
+function csPrimaryAttribute(clsId) {
+  const m = cs.match(new RegExp(`PrimaryAttribute\\(string classId\\)[^{]*\\{([\\s\\S]*?)\\n    \\}`));
+  if (!m) throw new Error('PrimaryAttribute() fehlt in AttributeRules.cs');
+  const mm = m[1].match(new RegExp(`"${clsId}"\\s*=>\\s*"([a-z]+)"`));
+  if (!mm) throw new Error(`Kein Primärattribut im C# für ${clsId}`);
+  return mm[1];
+}
 
 const results = [];
 function test(name, fn) {
@@ -66,14 +78,19 @@ test('Attribut-Konstanten C# = Server', () => {
 
 test('Primärattribute C# = Server', () => {
   // Schreibweise im C#: case-lose Ausdrücke ohne `case`-Keyword (switch expression)
-  for (const [clsId, attr] of [['warrior', 'strength'], ['mage', 'intelligence'], ['rogue', 'agility']]) {
+  const mapping = [['warrior', 'strength'], ['paladin', 'strength'], ['mage', 'intelligence'],
+                   ['warlock', 'intelligence'], ['rogue', 'agility'], ['hunter', 'agility'],
+                   ['druid', 'intelligence'], ['priest', 'intelligence']];
+  for (const [clsId, attr] of mapping) {
     const re = new RegExp(`${clsId}\"\\s*=>\\s*\"${attr}\"`);
     assert.ok(re.test(cs), `Primärattribut für ${clsId} nicht gefunden`);
   }
 });
 
-test('Klassenbasiswerte C# = Server (config.js)', () => {
-  for (const id of ['warrior', 'mage', 'rogue']) {
+test('Klassenbasiswerte C# = Server (config.js) — alle 8 Klassen', () => {
+  const ids = Object.keys(CLASSES);
+  assert.equal(ids.length, 8, 'Der Server muss 8 Klassen haben, hat aber ' + ids.length);
+  for (const id of ids) {
     const c = csClassDef(id);
     const v = CLASSES[id];
     assert.equal(c.baseHp, v.baseHp, `${id} baseHp`);
@@ -83,6 +100,17 @@ test('Klassenbasiswerte C# = Server (config.js)', () => {
     assert.equal(c.baseCrit, v.baseCrit, `${id} baseCrit`);
     assert.equal(c.baseSpeed, v.baseSpeed, `${id} baseSpeed`);
   }
+});
+
+test('Rollen der 8 Klassen: C# = Server (CLASS_ROLES)', () => {
+  for (const id of Object.keys(CLASSES)) {
+    const m = csClass.match(new RegExp(`"${id}"\\s*=>\\s*new ClassBaseStats \\{([^}]*)\\}`));
+    assert.ok(m, `C#-Definition fehlt für ${id}`);
+    const roleMatch = m[1].match(/role\s*=\s*"(\w+)"/);
+    assert.ok(roleMatch, `Rolle fehlt in C# für ${id}`);
+    assert.equal(roleMatch[1], CLASS_ROLES[id], `Rolle von ${id} weicht ab`);
+  }
+  console.log('   ' + Object.entries(CLASS_ROLES).map(([k, v]) => `${k}:${v}`).join(' '));
 });
 
 /* ---------- 2) C#-Rechenweg exakt nachbauen ---------- */
@@ -133,7 +161,8 @@ function csPreview(cls, level, items) {
     a.strength * R.DamagePerStrength +
     a.intelligence * R.DamagePerIntelligence +
     a.agility * R.DamagePerAgility;
-  const primary = { warrior: 'strength', mage: 'intelligence', rogue: 'agility' }[cls.id] || 'strength';
+  // Primärattribut NICHT im Test duplizieren: die C#-Seite wird gelesen.
+  const primary = csPrimaryAttribute(cls.id);
   dmg += a[primary] * R.PrimaryBonus;
 
   return {
@@ -160,15 +189,18 @@ function serverPreview(cls, level, items) {
 }
 
 /* ---------- 3) Vergleich über Klassen, Level und Ausrüstungssets ---------- */
-test('Client-Vorschau = Server über 3 Klassen × Level 1–100 × 40 Ausrüstungssets', () => {
+test('Client-Vorschau = Server über alle 8 Klassen × Level 1–100 × Ausrüstungssets', () => {
+  // Deterministischer Zufall: der Test muss reproduzierbar sein.
+  let seed = 1337;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
   let checks = 0;
-  for (const clsId of ['warrior', 'mage', 'rogue']) {
+  for (const clsId of Object.keys(CLASSES)) {
     for (let level = 1; level <= 100; level += 7) {
       for (let set = 0; set < 8; set++) {
         const items = [];
         const slots = ['weapon', 'helm', 'chest', 'gloves', 'legs', 'boots', 'ring', 'amulet'];
         for (const slot of slots) {
-          if (Math.random() < 0.6) items.push(makeEquipment(Math.max(1, Math.floor(level * (0.5 + Math.random()))), { slot }));
+          if (rnd() < 0.6) items.push(makeEquipment(Math.max(1, Math.floor(level * (0.5 + rnd()))), { slot, rng: rnd }));
         }
         const c = csPreview(csClassDef(clsId), level, items);
         const s = serverPreview(CLASSES[clsId], level, items);

@@ -96,13 +96,32 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     if (dt <= 0) return;
     zone.step(dt, now);
     // Periodischer Zustands-Broadcast (Positionen, HP, Gegner)
-    const state = {
+    // Zustand wird getrennt je Umgebung verschickt: Hauptwelt sieht nur Hauptwelt,
+    // eine Instanz sieht nur ihre eigenen Spieler/Gegner. Sonst wären Instanzspieler
+    // für die Hauptwelt sichtbar (und umgekehrt) — Sichtbarkeitsleck, nicht nur Optik.
+    const mainState = {
       t: 'state',
       time: now,
-      players: [...zone.players.values()].map(p => zone.publicView(p)),
-      enemies: [...zone.enemies.values()].filter(e => !e.dead).map(e => zone.enemyView(e))
+      players: [...zone.players.values()].filter(p => !p.instanceId).map(p => zone.publicView(p)),
+      enemies: [...zone.enemies.values()].filter(e => !e.dead && !e.instanceId).map(e => zone.enemyView(e))
     };
-    broadcast(state);
+    for (const s of sessions.values()) {
+      if (!s.player) continue;
+      if (!s.player.instanceId) { send(s.ws, mainState); continue; }
+      const inst = dungeons.get(s.player.instanceId);
+      if (!inst) { send(s.ws, mainState); continue; }
+      send(s.ws, {
+        t: 'state',
+        time: now,
+        instanceId: inst.id,
+        players: [...inst.members.keys()]
+          .map(cid => zone.findPlayerByCharacterId(cid))
+          .filter(p => p && !p.dead)
+          .map(p => zone.publicView(p)),
+        enemies: [...zone.enemies.values()]
+          .filter(e => !e.dead && e.instanceId === inst.id).map(e => zone.enemyView(e))
+      });
+    }
     // Eigene Werte nur bei Änderung
     for (const s of sessions.values()) {
       if (!s.player) continue;

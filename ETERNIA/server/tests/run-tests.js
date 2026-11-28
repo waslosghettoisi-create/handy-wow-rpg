@@ -17,7 +17,7 @@ import { createGameServer } from '../src/server.js';
 import { ZoneServer, Player } from '../src/zone.js';
 import {
   xpNeeded, levelXpFloor, computeStats, mitigate, armorReduction, rollDamage,
-  makeItem, itemScore, CLASSES, ENEMIES, RARITIES
+  makeItem, itemScore, CLASSES, ENEMIES, RARITIES, CLASS_ROLES
 } from '../src/config.js';
 import { makeEquipment } from '../src/items.js';
 
@@ -179,17 +179,80 @@ await test('Skills: Mana, Cooldown und Reichweite gelten', () => {
   note(`Mana ${p.mp}, Cooldown ${p.cooldowns[0]}s`);
 });
 
-await test('Alle 9 Skills aller 3 Klassen laufen serverseitig fehlerfrei', () => {
+await test('Alle 24 Skills aller 8 Klassen laufen serverseitig fehlerfrei', () => {
+  let used = 0;
   for (const cls of Object.keys(CLASSES)) {
     const zone = new ZoneServer();
     const p = makeZonePlayer(zone, cls, 0, 0);
-    for (let slot = 0; slot < 3; slot++) {
+    for (let slot = 0; slot < CLASSES[cls].skills.length; slot++) {
       p.mp = 9999; p.cooldowns = [0, 0, 0]; p.castLock = 0;
       const res = zone.useSkill(p, slot);
       assert.equal(res.ok, true, `${cls}.${CLASSES[cls].skills[slot].id} fehlgeschlagen`);
+      used++;
     }
     note(`${cls}: ${CLASSES[cls].skills.map(s => s.icon).join('')} ok`);
   }
+  assert.equal(used, 24, 'es müssen 8 Klassen × 3 Skills geprüft werden');
+});
+
+await test('Rollen der 8 Klassen sind gesetzt (tank/healer/dps)', () => {
+  const expected = {
+    warrior: 'tank', paladin: 'tank', priest: 'healer', druid: 'healer',
+    mage: 'dps', warlock: 'dps', rogue: 'dps', hunter: 'dps'
+  };
+  assert.deepEqual(Object.fromEntries(Object.keys(CLASSES).map(c => [c, CLASS_ROLES[c]])), expected);
+  assert.equal(Object.keys(CLASSES).length, 8);
+  assert.equal(Object.values(CLASS_ROLES).filter(r => r === 'tank').length, 2);
+  assert.equal(Object.values(CLASS_ROLES).filter(r => r === 'healer').length, 2);
+});
+
+await test('Heilung: Einzelheilung trifft den Schwächsten, Weihe heilt die ganze Gruppe', () => {
+  const zone = new ZoneServer();
+  const priest = makeZonePlayer(zone, 'priest', 0, 0);
+  const paladin = makeZonePlayer(zone, 'paladin', 1, 0);
+  const ally = makeZonePlayer(zone, 'warrior', 2, 0);
+  for (const pl of [priest, paladin, ally]) pl.hp = Math.floor(pl.maxHp * 0.25);
+  ally.hp = Math.floor(ally.maxHp * 0.10); // klar der Schwächste
+
+  // Priester: mend = gezielte Heilung auf das schwächste Gruppenmitglied
+  priest.mp = 9999; priest.cooldowns = [0, 0, 0]; priest.castLock = 0;
+  const mendIdx = CLASSES.priest.skills.findIndex(s => s.id === 'mend');
+  const beforeAlly = ally.hp;
+  const res = zone.useSkill(priest, mendIdx);
+  assert.equal(res.ok, true, 'mend muss wirken');
+  assert.equal(res.healTarget.id, ally.id, 'mend muss den schwächsten Verbündeten heilen');
+  assert.ok(ally.hp > beforeAlly, 'schwächster Verbündeter muss geheilt sein');
+
+  // Paladin: Weihe heilt alle in Reichweite (Gruppenheilung)
+  paladin.mp = 9999; paladin.cooldowns = [0, 0, 0]; paladin.castLock = 0;
+  const consIdx = CLASSES.paladin.skills.findIndex(s => s.id === 'consecration');
+  const before2 = new Map([priest, paladin, ally].map(pl => [pl.id, pl.hp]));
+  const res2 = zone.useSkill(paladin, consIdx);
+  assert.equal(res2.ok, true, 'Weihe muss wirken');
+  for (const pl of [priest, ally]) {
+    assert.ok(pl.hp > before2.get(pl.id), `Weihe muss ${pl.name} mitheilen`);
+  }
+});
+
+await test('Heilung über Zeit (HoT) tickt serverseitig, Borkenhaut senkt Schaden', () => {
+  const zone = new ZoneServer();
+  const druid = makeZonePlayer(zone, 'druid', 0, 0);
+  const ally = makeZonePlayer(zone, 'warrior', 1, 0);
+  ally.hp = Math.floor(ally.maxHp * 0.3);
+  druid.mp = 9999; druid.cooldowns = [0, 0, 0]; druid.castLock = 0;
+  const rejIdx = CLASSES.druid.skills.findIndex(s => s.id === 'rejuvenation');
+  assert.equal(zone.useSkill(druid, rejIdx).ok, true);
+  assert.ok((ally.hots || []).length > 0, 'HoT muss eingetragen sein');
+  const before = ally.hp;
+  zone.step(3);
+  assert.ok(ally.hp > before, 'HoT muss im Server-Tick heilen');
+
+  // Borkenhaut: Schadensreduktion für Gruppe
+  druid.cooldowns = [0, 0, 0]; druid.castLock = 0; druid.mp = 9999;
+  const barkIdx = CLASSES.druid.skills.findIndex(s => s.id === 'barkskin');
+  assert.equal(zone.useSkill(druid, barkIdx).ok, true);
+  assert.ok(druid.barkskin && druid.barkskin.reduction > 0, 'Druide braucht Borkenhaut');
+  assert.ok(ally.barkskin && ally.barkskin.reduction > 0, 'Verbündeter braucht Borkenhaut');
 });
 
 await test('Quest-Kette: annehmen → töten → abgeben → Belohnung', () => {

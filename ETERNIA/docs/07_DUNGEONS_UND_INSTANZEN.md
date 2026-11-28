@@ -157,6 +157,21 @@ Alles serverseitig, in `DungeonInstance.onEnemyKilled` und `complete()`:
 * **Gruppenleiter**: startet, bricht ab; nur er darf `dungeon_start`/`dungeon_abandon`.
 * **Bereitschaftsanzeige**: Start erst, wenn alle bereit sind.
 * **Automatische Gruppenzuweisung** (`dungeon_automatch`): bündelt Wartende zu einer Instanz.
+  Seit Zyklus 4 **rollenbewusst**: der Automatch füllt zuerst 1 Tank, dann 1 Heiler,
+  den Rest mit DPS — die Rollen kommen aus `CLASS_ROLES` (niemals hart verdrahtet).
+* **Rollen der 8 Klassen** (`server/src/config.js` → `CLASS_ROLES`):
+
+  | Rolle | Klassen |
+  |---|---|
+  | Tank | Krieger (`warrior`), Paladin (`paladin`) |
+  | Heiler | Priester (`priest`), Druide (`druid`) |
+  | DPS | Magier (`mage`), Hexenmeister (`warlock`), Schurke (`rogue`), Jäger (`hunter`) |
+
+  Die Instanzsicht liefert `roles[]` (Rolle je Mitglied), damit der Client die
+  Gruppenübersicht korrekt beschriften kann (Symbol Tank/Heiler/DPS).
+* **Heilung im Dungeon**: Priester und Druide bringen Gruppenheilung
+  (`mend`, `rejuvenation`), Heilung über Zeit und Schadensreduktion (`barkskin`) mit —
+  HoT-Ticks und `barkskin` laufen im Server-Tick, sind also nicht clientmanipulierbar.
 * **Verlassen und Nachbesetzen**: Austritt lässt die Instanz weiterlaufen; neue
   Spieler können in eine laufende Instanz einsteigen (Getestet: „Nachbesetzen").
 
@@ -252,13 +267,13 @@ grafisch und als solcher kommentiert.
 
 | Suite | Ergebnis |
 |---|---|
-| `server/tests/run-tests.js` (bestehend) | **40/40** |
+| `server/tests/run-tests.js` (bestehend) | **43/43** |
 | `server/tests/inventory-tests.js` (bestehend) | **61/61** |
-| `server/tests/dungeon-tests.js` (**neu**) | **55/55** |
+| `server/tests/dungeon-tests.js` (**neu**) | **56/56** |
 | `tools/verify-formulas.mjs` | 13/13 |
 | `tools/dungeon-protocol-tests.mjs` (**neu**) | 8/8 |
-| `tools/csharp-logic-tests.mjs` | 6/6 |
-| `tools/lint-csharp.mjs` | 41 Dateien, 150 Typen, keine strukturellen Fehler |
+| `tools/csharp-logic-tests.mjs` | 7/7 (960 Attributvergleiche, 8 Klassen) |
+| `tools/lint-csharp.mjs` | 41 Dateien, 155 Typen, keine strukturellen Fehler |
 
 Sammellauf: `cd ETERNIA && npm test` (`node tools/run-all-tests.mjs`).
 
@@ -268,13 +283,23 @@ Bossphasen · Boss-Reset · Lootvergabe · Gruppenloot · Disconnect/Reconnect �
 gleichzeitige Belohnungsanfragen · Duplikatschutz · Persistenz · Serverneustart ·
 Manipulationsversuche · E2E über echte WebSocket-Verbindungen.
 
-### Zwei echte Fehler, die die Tests gefunden haben
+Der Test „E2E: Sichtbarkeit" prüft zusätzlich, dass Instanzspieler **nicht** in der
+Hauptwelt auftauchen und die Instanz nur ihre eigenen Gegner sieht.
+
+### Drei echte Fehler, die die Tests gefunden haben
 1. `BossController` rief `instance.aliveMobs()` auf, das es nicht gab → Absturz beim
    ersten Add-Zähler. Ergänzt.
 2. Der Client hatte **keine** Zweige für `dungeon_boss_reset`, `dungeon_ground_trigger`,
    `dungeon_mob_*`, `boss_attack`, `boss_dash`, `boss_ground`, `boss_error` — die
    Ereignisse wären stillschweigend verloren gegangen. Der Protokolltest hat es
    aufgedeckt, die Zweige sind jetzt vorhanden.
+
+3. **Primärattribut-Lücke**: `PRIMARY_ATTRIBUTE` in `server/src/items.js` kannte nur die
+   drei Prototyp-Klassen. Paladin, Priester, Druide, Jäger und Hexenmeister bekamen den
+   0,6-Bonus daher gar nicht, während `AttributeRules.cs` ihn für sie berechnete
+   (Priester Lvl 1: 45,0 statt 40,8 Schaden). Server und C# sind jetzt für alle 8 Klassen
+   identisch; der Test liest die Zuordnung **aus der C#-Datei**, statt sie nachzubauen,
+   und läuft mit festem Seed (vorher `Math.random()` → nicht reproduzierbar).
 
 Zusätzlich korrigiert: der statische Prüfer löste verschachtelte Namespaces
 (`Eternia.Dungeons.UI`) falsch auf und meldete Phantomfehler. Der Prüfer scannt jetzt

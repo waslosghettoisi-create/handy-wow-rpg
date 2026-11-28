@@ -132,10 +132,67 @@ export const CLASSES = {
       { id: 'shadowstep', name: 'Schattenschritt', icon: '🌑', cost: 15, cd: 6 },
       { id: 'poison', name: 'Giftklinge', icon: '☠', cost: 18, cd: 12 }
     ]
+  },
+  /* --- Neu in Zyklus 4: die fehlenden fünf Klassen des Briefings --- */
+
+  paladin: {
+    id: 'paladin', name: 'Paladin', role: 'Tank', icon: '⚜',
+    baseHp: 150, baseMp: 70, baseDmg: 13, baseArmor: 8, baseCrit: 0.05, baseSpeed: 1.0,
+    skills: [
+      { id: 'holystrike', name: 'Heiliger Stoß', icon: '✨', cost: 14, cd: 4 },
+      { id: 'consecration', name: 'Weihe', icon: '🕯', cost: 22, cd: 8 },
+      { id: 'layhands', name: 'Handauflegen', icon: '🙌', cost: 30, cd: 20 }
+    ]
+  },
+  priest: {
+    id: 'priest', name: 'Priester', role: 'Heiler', icon: '🕊',
+    baseHp: 100, baseMp: 140, baseDmg: 10, baseArmor: 3, baseCrit: 0.07, baseSpeed: 1.0,
+    attackRange: 3.4,
+    skills: [
+      { id: 'mend', name: 'Wundheilung', icon: '💚', cost: 18, cd: 3.5 },
+      { id: 'renew', name: 'Erneuerung', icon: '🌿', cost: 26, cd: 9 },
+      { id: 'smite', name: 'Heilige Züchtigung', icon: '⚡', cost: 16, cd: 5 }
+    ]
+  },
+  druid: {
+    id: 'druid', name: 'Druide', role: 'Heiler', icon: '🍃',
+    baseHp: 120, baseMp: 120, baseDmg: 11, baseArmor: 5, baseCrit: 0.07, baseSpeed: 1.04,
+    skills: [
+      { id: 'rejuvenation', name: 'Verjüngung', icon: '☘', cost: 20, cd: 6 },
+      { id: 'moonfire', name: 'Mondfeuer', icon: '🌙', cost: 15, cd: 4 },
+      { id: 'barkskin', name: 'Borkenhaut', icon: '🪵', cost: 24, cd: 14 }
+    ]
+  },
+  hunter: {
+    id: 'hunter', name: 'Jäger', role: 'DPS', icon: '🏹',
+    baseHp: 115, baseMp: 80, baseDmg: 14, baseArmor: 4, baseCrit: 0.14, baseSpeed: 1.06,
+    attackRange: 9.0,
+    skills: [
+      { id: 'aimedshot', name: 'Gezielter Schuss', icon: '🎯', cost: 18, cd: 3.2 },
+      { id: 'multishot', name: 'Mehrfachschuss', icon: '🎆', cost: 24, cd: 7 },
+      { id: 'trapsnare', name: 'Falle', icon: '🪤', cost: 20, cd: 10 }
+    ]
+  },
+  warlock: {
+    id: 'warlock', name: 'Hexenmeister', role: 'DPS', icon: '💀',
+    baseHp: 105, baseMp: 130, baseDmg: 12, baseArmor: 3, baseCrit: 0.08, baseSpeed: 1.0,
+    attackRange: 3.4,
+    skills: [
+      { id: 'shadowbolt', name: 'Schattenblitz', icon: '🌑', cost: 16, cd: 2.6 },
+      { id: 'corruption', name: 'Verderbnis', icon: '☠', cost: 22, cd: 8 },
+      { id: 'lifeDrain', name: 'Lebensentzug', icon: '🩸', cost: 20, cd: 9 }
+    ]
   }
 };
 
 /* ---------- Gegner ---------- */
+
+/** Rollen der Klassen (Tank / Heiler / DPS) — Grundlage für Gruppensuche und Matchmaking. */
+export const CLASS_ROLES = {
+  warrior: 'tank', paladin: 'tank',
+  priest: 'healer', druid: 'healer',
+  mage: 'dps', warlock: 'dps', rogue: 'dps', hunter: 'dps'
+};
 
 export const ENEMIES = {
   wolf: {
