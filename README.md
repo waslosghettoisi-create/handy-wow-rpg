@@ -1,40 +1,83 @@
-# Handy WoW RPG — 3D Edition
+# Handy WoW RPG — Die Schatten von Ashenmoor
 
-Ein WoW / Diablo-Immortal-inspiriertes **3D Action-RPG Prototyp**, entwickelt komplett mit **Grok** in der Grok App auf dem iPhone + GitHub Connector.
+Ein **3D Action-RPG Prototyp** fürs Handy (und Desktop), komplett in einer einzigen `index.html`
+mit Three.js — inspiriert von WoW / Diablo Immortal.
 
-## Status
+Ein Datei-Spiel: kein Build, kein Server, keine Assets. Einfach `index.html` öffnen.
 
-Spielbarer 3D-Prototyp (Three.js):
-- Isometrische Kamera
-- Touch-Joystick + Angriff
-- Gegner, HP, XP, Level
-- Mobile-optimiert (läuft im Browser auf dem iPhone)
+## Jetzt spielen
 
-## Spielen
+1. GitHub Pages aktivieren (Settings → Pages → Branch `main` / root), **oder**
+2. `index.html` lokal im Browser öffnen (Chrome/Safari/Firefox), **oder**
+3. auf dem iPhone: Repo-Link in Safari öffnen → „Zum Home-Bildschirm".
 
-1. GitHub Pages aktivieren (Settings → Pages → Branch `main` / root)
-2. Oder einfach die `index.html` im Browser öffnen
+Benötigt Internet nur für die Three.js-CDN (unpkg).
+
+## Was drin ist
+
+**Charaktere & Kampf**
+- 3 spielbare Klassen mit eigener Optik, Startwerten und je 3 eigenen Skills:
+  | Klasse | Rolle | Skills |
+  |---|---|---|
+  | 🛡 Krieger | Tank/Nahkampf | Wirbelwind, Schildstoß, Kriegsschrei |
+  | 🔮 Magier | Fernkampf-AoE | Feuerball, Frostnova, Blinzeln |
+  | 🗡 Schurke | Burst/Krit | Wurfmesser, Schattenschritt, Giftklinge |
+- Mana, Cooldowns, kritische Treffer, Rüstungsschadensreduktion, Stun/Slow/Brand-Effekte
+- Tödliche Treffer mit Zahlen-Popups, Partikeln, Schockwellen, Screenshake, Vibration, Synth-Sounds
+
+**Welt**
+- Lagerfeuer als sichere Basis, Moorwald, Ruinen im Norden
+- 4 Gegnertypen: Moorwolf (Jäger), Skelettkrieger, Knochenpriester (Fernkampf),
+  **Malakar der Nekromant** (Boss mit Adds, Boss-Leiste)
+- Gegner patrouillieren, nehmen Aggro, halten Abstand (Fernkämpfer), respawnen nach dem Tod
+- Freie Kamera-Verfolgung, Tag-/Nacht-Lichtstimmung, Nebel, Schatten
+
+**Fortschritt**
+- XP/Stufen mit steigender Stärke, Heilung bei Level-Up
+- Loot mit 5 Seltenheiten (gewöhnlich → legendär), Affixen und Auto-Ausrüstung
+  (Waffe / Rüstung / Amulett), Inventar-Panel mit Charakterwerten
+- Gold, Heiltränke, Manatränke
+- Quest-Kette bei NPC **Mira**: Wölfe → Skelette → Boss, mit Gold/XP/Ausrüstungs-Belohnungen
+- **Autosave** im Browser (localStorage) + „Weiterspielen" auf dem Startbildschirm
+
+**HUD**
+- Lebens-, Mana- und XP-Balken, Gold, Questkarte, Minimap, Kampflog, Toasts
+- Touch-Joystick, Angriffstaste, Skill-Buttons, Tränke — zusätzlich Tastatur (WASD, Leertaste, 1–3, I)
+
+## Steuerung
+
+| Aktion | Touch | Tastatur |
+|---|---|---|
+| Bewegen | Joystick links | WASD / Pfeiltasten |
+| Angriff | ⚔-Taste rechts | Leertaste |
+| Skills | Buttons 1–3 | 1, 2, 3 |
+| Tränke | 🧪 / 💧 | – |
+| Inventar | 🎒 | I |
+| Reden | 💬-Prompt über Mira | – |
+
+## Nächste Ideen
+
+- Weitere Zonen (Sumpf, Friedhof) und ein zweiter Boss
+- Skill-Punkte / Talentbaum beim Level-Up
+- Händler bei Mira (Gold ausgeben), Ausrüstung verkaufen
+- Härtemodus (New Game+) und Leaderboard
+- Multiplayer über WebSocket
+
+## Technik
+
+- Eine Datei: `index.html` (HTML + CSS + JS-Modul), Three.js r170 via Importmap
+- Prozedurale Modelle, Texturen und Sounds — keine externen Assets, keine Lizenzprobleme
+- Getestet mit einem jsdom-Harness: Klassenwahl, alle 9 Skills, Questkette, Bosskampf,
+  Loot, Tod/Respawn, Speichern/Laden
 
 ## Beste öffentliche Quellen (inspiriert / Referenz)
 
-Diese Projekte passen am besten zu einem 3D Diablo-Immortal-Stil und sind browserbasiert:
-
-- [The-Ninth-Vigil](https://github.com/iamlukethedev/The-Ninth-Vigil) — Diablo-class isometric ARPG, vollständig prozedural, MIT
+- [The-Ninth-Vigil](https://github.com/iamlukethedev/The-Ninth-Vigil) — Diablo-class isometric ARPG, MIT
 - [Ashen Vow](https://github.com/BaronCyrus/ashen-vow) — Diablo-like Loot-Grind (Play: https://baroncyrus.github.io/ashen-vow/)
 - [exilum](https://github.com/Sonali-Sharma-tech/exilum) — Isometric ARPG, prozedural
 - [veilspire](https://github.com/Lunaneco/veilspire) — Open-World Action RPG, MIT
 - [the-lost-storm](https://github.com/marginsystems/the-lost-storm) — Isometric ARPG mit Loot & Skilltree, MIT
 
-## Nächste Schritte mit Grok
-
-Du kannst in der Grok App sagen:
-- "Füge Quests und NPCs hinzu"
-- "Mach ein Inventar- und Loot-System"
-- "Füge mehr Zonen und Bosse hinzu"
-- "Verbessere die Grafik und Skills"
-
-Grok kann dann direkt Dateien in diesem Repo aktualisieren.
-
 ## Lizenz
 
-Original Projekt – inspiriert von Fantasy-MMOs / ARPGs, keine Blizzard-Assets. Quellen oben sind unter ihren jeweiligen Lizenzen (meist MIT).
+Original Projekt – inspiriert von Fantasy-MMOs / ARPGs, keine Blizzard-Assets.
