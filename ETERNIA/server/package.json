@@ -1,0 +1,17 @@
+{
+  "name": "eternia-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ETERNIA autoritativer Zonen-Server (Node.js + ws + SQLite)",
+  "scripts": {
+    "start": "node bin/start.js",
+    "test": "node tests/run-tests.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

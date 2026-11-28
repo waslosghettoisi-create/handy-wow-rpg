@@ -1,0 +1,127 @@
+// ============================================================================
+// ETERNIA · NetProtocol.cs
+// Nachrichten-DTOs – 1:1 das JSON-Protokoll des Servers
+// (ETERNIA/server/src/server.js, Abschnitt "Protokoll").
+// JsonUtility braucht flache Klassen mit [Serializable]; deshalb sind die
+// Server-Nachrichten hier einzeln abgebildet und werden über den `t`-Marker
+// unterschieden (siehe NetClient.Route).
+// ============================================================================
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Eternia.Net
+{
+    public static class Msg
+    {
+        public const string Register = "register";
+        public const string Login = "login";
+        public const string Resume = "resume";
+        public const string CreateCharacter = "create_character";
+        public const string SelectCharacter = "select_character";
+        public const string Move = "move";
+        public const string Attack = "attack";
+        public const string Skill = "skill";
+        public const string Potion = "potion";
+        public const string Equip = "equip";
+        public const string QuestAccept = "quest_accept";
+        public const string QuestComplete = "quest_complete";
+        public const string Respawn = "respawn";
+        public const string Chat = "chat";
+        public const string GroupInvite = "group_invite";
+        public const string GroupLeave = "group_leave";
+        public const string FriendAdd = "friend_add";
+        public const string Ping = "ping";
+    }
+
+    /* ---------- Client -> Server ---------- */
+    [Serializable] public class OutRegister { public string t = Msg.Register; public string username; public string password; }
+    [Serializable] public class OutLogin { public string t = Msg.Login; public string username; public string password; }
+    [Serializable] public class OutResume { public string t = Msg.Resume; public string token; }
+    [Serializable] public class OutCreateCharacter { public string t = Msg.CreateCharacter; public string name; public string cls; }
+    [Serializable] public class OutSelectCharacter { public string t = Msg.SelectCharacter; public string characterId; }
+    [Serializable] public class OutMove { public string t = Msg.Move; public float x; public float z; public long dt; }
+    [Serializable] public class OutAttack { public string t = Msg.Attack; }
+    [Serializable] public class OutSkill { public string t = Msg.Skill; public int slot; }
+    [Serializable] public class OutPotion { public string t = Msg.Potion; public string kind; }
+    [Serializable] public class OutEquip { public string t = Msg.Equip; public int index; }
+    [Serializable] public class OutQuest { public string t; public string quest; }
+    [Serializable] public class OutChat { public string t = Msg.Chat; public string channel = "world"; public string text; }
+    [Serializable] public class OutGroupInvite { public string t = Msg.GroupInvite; public string name; }
+    [Serializable] public class OutName { public string t; public string name; }
+
+    /* ---------- Server -> Client ---------- */
+    [Serializable] public class InWelcome { public string t; public string token; public AccountInfo account; }
+    [Serializable] public class AccountInfo { public string id; public string username; }
+
+    [Serializable] public class InCharacters { public string t; public List<CharacterSummary> characters; }
+    [Serializable] public class CharacterSummary { public string id; public string name; public string cls; public int level; public long gold; }
+
+    [Serializable] public class InEnteredWorld { public string t; public string zone; public SelfView you; }
+
+    [Serializable] public class SelfView
+    {
+        public string id; public string characterId; public string name; public string cls;
+        public int level; public int xp; public int xpNext;
+        public int hp; public int maxHp; public int mp; public int maxMp;
+        public long gold; public int kills; public bool dead;
+    }
+
+    [Serializable] public class InSnapshot
+    {
+        public string t; public long serverTime;
+        public SelfView you;
+        public List<PlayerView> players;
+        public List<EnemyState> enemies;
+    }
+
+    [Serializable] public class PlayerView
+    {
+        public string id; public string name; public string cls; public int level;
+        public float x; public float z; public float facing; public int hp; public int maxHp;
+    }
+
+    [Serializable] public class EnemyState
+    {
+        public string id; public string type; public string name;
+        public float x; public float z; public float facing;
+        public int hp; public int maxHp; public bool aggro;
+    }
+
+    [Serializable] public class InState
+    {
+        public string t; public long time;
+        public List<PlayerView> players;
+        public List<EnemyState> enemies;
+    }
+
+    [Serializable] public class InSelf
+    {
+        public string t;
+        public int hp; public int maxHp; public int mp; public int maxMp;
+        public int xp; public int xpNext; public int level; public long gold;
+        public bool dead; public bool inCombat;
+        public float[] cooldowns;
+    }
+
+    [Serializable] public class InCorrection { public string t; public float x; public float z; public string reason; }
+
+    [Serializable] public class InError { public string t; public string reason; }
+
+    [Serializable] public class InRejected { public string t; public string action; public string reason; public int slot; }
+
+    [Serializable] public class InChat { public string t; public string channel; public string from; public string fromId; public string text; public long at; }
+
+    [Serializable] public class InLevelUp { public string t; public string id; public int level; public int hp; public int maxHp; }
+
+    [Serializable] public class InQuestProgress { public string t; public string quest; public int count; public int goal; public bool done; }
+
+    [Serializable] public class InQuestCompleted { public string t; public string quest; public long gold; public int xp; }
+
+    [Serializable] public class InEnemyDied { public string t; public string enemyId; public string by; public int xp; public long gold; public bool boss; }
+
+    [Serializable] public class InGroupUpdate { public string t; public List<string> members; public string leader; }
+
+    /// <summary>Roh-Nachricht: liefert nur den Typ, damit NetClient weiterrouten kann.</summary>
+    [Serializable] public class InEnvelope { public string t; }
+}

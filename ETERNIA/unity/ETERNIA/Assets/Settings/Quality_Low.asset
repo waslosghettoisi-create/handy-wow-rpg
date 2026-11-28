@@ -1,0 +1,26 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7b40ba8f3b6f6b5409e0f2e4b8f2b7a9, type: 3}
+  m_Name: Quality_Low
+  m_EditorClassIdentifier: 
+  displayName: Niedrig (schwache Ger\u00e4te)
+  targetFrameRate: 30
+  renderScale: 0.75
+  shadows: 0
+  shadowResolution: 512
+  shadowDistance: 30
+  textureQuality: 1
+  anisotropicFiltering: 0
+  lodBias: 0.7
+  particleBudget: 200
+  antiAliasing: 0
+  maxVisibleEnemies: 24

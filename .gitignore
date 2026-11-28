@@ -1,0 +1,31 @@
+# Node
+node_modules/
+*.log
+npm-debug.log*
+
+# Datenbanken / Laufzeitdaten
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Unity
+ETERNIA/unity/ETERNIA/[Ll]ibrary/
+ETERNIA/unity/ETERNIA/[Tt]emp/
+ETERNIA/unity/ETERNIA/[Oo]bj/
+ETERNIA/unity/ETERNIA/[Bb]uild/
+ETERNIA/unity/ETERNIA/[Bb]uilds/
+ETERNIA/unity/ETERNIA/[Ll]ogs/
+ETERNIA/unity/ETERNIA/[Uu]ser[Ss]ettings/
+ETERNIA/unity/ETERNIA/[Mm]emoryCaptures/
+ETERNIA/unity/ETERNIA/[Rr]ecordings/
+*.unitypackage
+*.apk
+*.aab
+*.ipa
+crashlytics-build.properties
+sysinfo.txt
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ETERNIA · Dev-Konsole (autoritativer Zonen-Server)</title>
+<style>
+  :root{
+    --bg:#08090f; --panel:#11131c; --edge:#2a2440; --gold:#d9b45b; --gold-dim:#7d6630;
+    --text:#dfe3ee; --dim:#8a90a6; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; --accent:#a78bfa;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(ellipse at 50% -10%,#151129 0%,#08090f 60%);color:var(--text);
+       font-family:"Segoe UI",system-ui,sans-serif;min-height:100vh;padding:18px}
+  header{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+  h1{margin:0;font-size:20px;letter-spacing:3px;
+     background:linear-gradient(180deg,#f6e6b4,#c99b34 60%,#7a5a17);
+     -webkit-background-clip:text;background-clip:text;color:transparent}
+  .tag{font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--dim);
+       border:1px solid var(--edge);padding:3px 8px;border-radius:99px}
+  .tag.live{color:var(--ok);border-color:rgba(74,222,128,.4)}
+  .tag.live::before{content:"● ";animation:pulse 1.6s infinite}
+  @keyframes pulse{50%{opacity:.3}}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+  .card{background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.01));
+        border:1px solid var(--edge);border-radius:12px;padding:14px}
+  .card h2{margin:0 0 10px;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:var(--gold-dim)}
+  .kv{display:flex;justify-content:space-between;font-size:13px;padding:4px 0;border-bottom:1px dashed rgba(255,255,255,.05)}
+  .kv:last-child{border-bottom:none}
+  .kv b{font-family:var(--mono);color:#fff;font-weight:500}
+  .bar{height:6px;border-radius:99px;background:rgba(0,0,0,.6);overflow:hidden;margin-top:4px}
+  .bar i{display:block;height:100%;background:linear-gradient(90deg,#7c3aed,#c084fc)}
+  .player{padding:8px;border-radius:8px;background:rgba(255,255,255,.03);margin-bottom:6px;
+          border-left:2px solid var(--accent);font-size:12.5px}
+  .player .nm{font-weight:600}
+  .player .meta{color:var(--dim);font-family:var(--mono);font-size:11px;margin-top:2px}
+  .enemy-row{display:flex;justify-content:space-between;font-size:12px;font-family:var(--mono);
+             padding:3px 0;color:var(--dim)}
+  .enemy-row.boss{color:#e879f9}
+  #events{max-height:300px;overflow-y:auto;font-family:var(--mono);font-size:11px;line-height:1.7}
+  #events div{border-bottom:1px solid rgba(255,255,255,.04);padding:2px 0}
+  .ev-t{color:var(--gold)}
+  .ev-time{color:#4b5169;margin-right:6px}
+  .ro{display:inline-block;font-size:9px;letter-spacing:1px;padding:1px 5px;border-radius:4px;
+      background:rgba(167,139,250,.15);color:var(--accent);border:1px solid rgba(167,139,250,.3)}
+  .cmd{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .cmd input{flex:1;min-width:90px;background:#0a0b12;border:1px solid var(--edge);color:var(--text);
+             border-radius:8px;padding:7px 9px;font-family:var(--mono);font-size:12px}
+  button{font-family:inherit;font-size:12px;padding:7px 12px;border-radius:8px;cursor:pointer;
+         background:linear-gradient(180deg,#241f14,#14110b);border:1px solid var(--edge);color:var(--gold)}
+  button:hover{border-color:var(--gold-dim)}
+  button:active{transform:scale(.97)}
+  .logbox{font-family:var(--mono);font-size:11px;color:var(--dim);max-height:110px;overflow-y:auto;
+          margin-top:8px;white-space:pre-wrap;line-height:1.5}
+  footer{margin-top:16px;font-size:11px;color:#525872;line-height:1.7}
+  footer code{color:var(--gold-dim)}
+  .empty{color:#4b5169;font-size:12px;font-style:italic}
+  .status{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim);margin-bottom:10px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--bad)}
+  .dot.on{background:var(--ok);box-shadow:0 0 10px rgba(74,222,128,.7)}
+</style>
+</head>
+<body>
+<header>
+  <h1>ETERNIA</h1>
+  <span class="tag">Dev-Konsole</span>
+  <span class="tag">autoritativer Zonen-Server · <span id="zoneName">ashenfall</span></span>
+  <span class="tag live" id="liveTag">Live</span>
+</header>
+
+<div class="status">
+  <span class="dot" id="wsDot"></span>
+  <span id="wsText">WebSocket verbindet …</span>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h2>Server</h2>
+    <div class="kv"><span>Zonen-Tick</span><b id="stTick">–</b></div>
+    <div class="kv"><span>Simulierte Zeit</span><b id="stUptime">–</b></div>
+    <div class="kv"><span>Aktive Spieler</span><b id="stPlayers">–</b></div>
+    <div class="kv"><span>Gegner lebend</span><b id="stEnemies">–</b></div>
+    <div class="kv"><span>Boss</span><b id="stBoss">–</b></div>
+    <div class="kv"><span>Verbindungen</span><b id="stSockets">–</b></div>
+  </div>
+
+  <div class="card">
+    <h2>Spieler in der Zone</h2>
+    <div id="players"><div class="empty">Niemand verbunden.</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Gegner (Auszug)</h2>
+    <div id="enemies"><div class="empty">–</div></div>
+    <div style="font-size:11px;color:#4b5169;margin-top:8px">
+      10 Hz Simulation · Aggro, Leash, Respawn, Boss-Adds laufen serverseitig
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Ereignisse (Server → Clients)</h2>
+    <div id="events"><div class="empty">Noch keine Ereignisse.</div></div>
+  </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>Live-Client (echtes Protokoll, echter Server)</h2>
+    <div style="font-size:12px;color:var(--dim);margin-bottom:8px">
+      Dieser Client spricht die echte WebSocket-API. Er beweist, dass der Server von außen
+      bedienbar ist — er ist <b>kein Spiel</b>, es gibt hier keine 3D-Darstellung.
+    </div>
+    <div class="cmd">
+      <input id="inUser" value="konsole" placeholder="Benutzername">
+      <input id="inPass" value="geheim123" placeholder="Passwort">
+      <button id="btnRegister">Registrieren</button>
+      <button id="btnLogin">Login</button>
+      <button id="btnCreate">Charakter</button>
+      <button id="btnEnter">Welt betreten</button>
+    </div>
+    <div class="cmd">
+      <button id="btnMove">Bewegen</button>
+      <button id="btnAttack">Angriff</button>
+      <button id="btnSkill1">Skill 1</button>
+      <button id="btnSkill2">Skill 2</button>
+      <button id="btnQuest">Quest annehmen</button>
+      <button id="btnChat">Chat</button>
+      <button id="btnRespawn">Respawn</button>
+    </div>
+    <div class="cmd">
+      <input id="inChat" value="Hallo ETERNIA!" placeholder="Chattext">
+      <button id="btnPing">Ping</button>
+    </div>
+    <div class="logbox" id="clientLog">(noch keine Aktionen)</div>
+  </div>
+</div>
+
+<footer>
+  <b>Hinweis:</b> Diese Seite ist die Entwickler-Konsole des Backends — kein Browser-Spiel und kein Endprodukt.
+  Das Spiel selbst ist eine native Unity-6-App (<code>ETERNIA/unity/ETERNIA</code>); der Build muss auf einem
+  Rechner mit Unity erfolgen. · <code>/health</code>, <code>/api/state</code>, <code>/api/events</code> · WS: <code>/ws</code>
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const logClient = msg => {
+  const box = $('clientLog');
+  const line = `${new Date().toLocaleTimeString('de-DE')}  ${msg}`;
+  box.textContent = box.textContent === '(noch keine Aktionen)' ? line : box.textContent + '\n' + line;
+  box.scrollTop = box.scrollHeight;
+};
+
+/* ---------- Status-Polling ---------- */
+async function pollState() {
+  try {
+    const r = await fetch('/api/state');
+    const s = await r.json();
+    $('zoneName').textContent = s.zone || '–';
+    $('stTick').textContent = s.tick ?? '–';
+    $('stUptime').textContent = s.uptimeSeconds != null ? s.uptimeSeconds + ' s' : '–';
+    $('stPlayers').textContent = (s.players && s.players.length) || 0;
+    $('stEnemies').textContent = s.enemiesAlive ?? '–';
+    $('stBoss').textContent = s.bossAlive ? 'am Leben' : 'besiegt / nicht aktiv';
+    $('stBoss').style.color = s.bossAlive ? '#e879f9' : 'var(--dim)';
+    $('stSockets').textContent = s.sockets ?? '–';
+
+    const pBox = $('players');
+    if (s.players && s.players.length) {
+      pBox.innerHTML = s.players.map(p => `
+        <div class="player">
+          <div class="nm">${escapeHtml(p.name)} <span style="color:var(--dim);font-weight:400">· ${p.cls} · Stufe ${p.level}</span></div>
+          <div class="meta">HP ${p.hp} · Position ${p.x} / ${p.z}</div>
+        </div>`).join('');
+    } else {
+      pBox.innerHTML = '<div class="empty">Niemand verbunden.</div>';
+    }
+  } catch (e) {
+    $('wsText').textContent = 'Server nicht erreichbar: ' + e.message;
+  }
+}
+
+async function pollEvents() {
+  try {
+    const r = await fetch('/api/events');
+    const events = await r.json();
+    const box = $('events');
+    if (!events.length) { box.innerHTML = '<div class="empty">Noch keine Ereignisse.</div>'; return; }
+    box.innerHTML = events.slice(0, 24).map(e => {
+      const t = new Date(e.at).toLocaleTimeString('de-DE');
+      return `<div><span class="ev-time">${t}</span><span class="ev-t">${e.t}</span> ${
+        escapeHtml(summarize(e))}</div>`;
+    }).join('');
+  } catch (e) { /* still */ }
+}
+
+function summarize(e) {
+  const parts = [];
+  for (const k of ['player', 'id', 'by', 'enemyId', 'quest', 'count', 'goal', 'level', 'amount', 'dmg',
+                   'text', 'from', 'reason', 'kind', 'xp', 'gold', 'boss']) {
+    if (e[k] !== undefined && e[k] !== null) parts.push(`${k}=${typeof e[k] === 'object' ? JSON.stringify(e[k]) : e[k]}`);
+  }
+  return parts.slice(0, 6).join(' ');
+}
+const escapeHtml = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/* ---------- WebSocket-Client ---------- */
+let ws = null;
+let token = null;
+let characterId = null;
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => {
+    $('wsDot').classList.add('on');
+    $('wsText').textContent = 'WebSocket verbunden (' + ws.url + ')';
+    logClient('WS verbunden');
+  };
+  ws.onclose = () => {
+    $('wsDot').classList.remove('on');
+    $('wsText').textContent = 'Verbindung getrennt – versuche erneut …';
+    setTimeout(connect, 2500);
+  };
+  ws.onerror = () => logClient('WS-Fehler');
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.t === 'state' || msg.t === 'self') return;   // zu laut
+    if (msg.t === 'welcome') { token = msg.token; }
+    if (msg.t === 'entered_world') { characterId = msg.you.characterId; }
+    logClient('← ' + msg.t + '  ' + summarize(msg));
+  };
+}
+const send = obj => {
+  if (!ws || ws.readyState !== 1) return logClient('nicht verbunden');
+  ws.send(JSON.stringify(obj));
+  logClient('→ ' + obj.t + (obj.text ? ' "' + obj.text + '"' : ''));
+};
+
+/* ---------- Buttons ---------- */
+$('btnRegister').onclick = () => send({ t: 'register', username: $('inUser').value.trim(), password: $('inPass').value });
+$('btnLogin').onclick = () => send({ t: 'login', username: $('inUser').value.trim(), password: $('inPass').value });
+$('btnCreate').onclick = () => send({ t: 'create_character', name: 'Konsole' + Math.floor(Math.random() * 9000), cls: 'warrior' });
+$('btnEnter').onclick = () => {
+  if (characterId) return send({ t: 'select_character', characterId });
+  send({ t: 'login', username: $('inUser').value.trim(), password: $('inPass').value });
+  setTimeout(() => {
+    if (!characterId) logClient('Hinweis: erst "Charakter" anlegen oder Charakterliste per Login abrufen');
+  }, 500);
+};
+$('btnMove').onclick = () => {
+  // kleine legitime Schritte (der Server lehnt Teleports ab)
+  let x = 2, z = 8;
+  let n = 0;
+  const iv = setInterval(() => {
+    x += 0.27; z += 0.27;
+    send({ t: 'move', x, z, dt: 100 });
+    if (++n > 6) clearInterval(iv);
+  }, 120);
+};
+$('btnAttack').onclick = () => send({ t: 'attack' });
+$('btnSkill1').onclick = () => send({ t: 'skill', slot: 0 });
+$('btnSkill2').onclick = () => send({ t: 'skill', slot: 1 });
+$('btnQuest').onclick = () => send({ t: 'quest_accept', quest: 'q1' });
+$('btnChat').onclick = () => send({ t: 'chat', text: $('inChat').value, channel: 'world' });
+$('btnRespawn').onclick = () => send({ t: 'respawn' });
+$('btnPing').onclick = () => send({ t: 'ping' });
+
+connect();
+pollState();
+pollEvents();
+setInterval(pollState, 1000);
+setInterval(pollEvents, 1500);
+</script>
+</body>
+</html>
