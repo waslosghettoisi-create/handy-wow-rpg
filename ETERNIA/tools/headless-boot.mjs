@@ -765,24 +765,32 @@ async function main() {
   // Händler: Sortiment holen, kaufen, Verkauf bestätigen lassen.
   // Gold serverseitig setzen — der Clientwert wird vom nächsten `self`
   // überschrieben, ein Kaufversuch mit Clientgold liefe ins Leere.
-  const goldSet = await setServerGold(game.player?.name, 200);
-  if (!goldSet.ok) fail(`Gold ließ sich nicht setzen: ${JSON.stringify(goldSet)}`);
-  else console.log('    Servergold gesetzt:', goldSet.player, '→', goldSet.gold);
+  // Gegen einen fremden Server (Vorschau) gibt es keine Debug-Schnittstelle.
+  // Dann wird das Sortiment geprüft, der Kauf aber übersprungen — ein Kauf
+  // ohne Gold ist kein Fehler des Clients, sondern des Testaufbaus.
+  const goldSet = ownsServer ? await setServerGold(game.player?.name, 200) : { ok: false, skipped: true };
+  if (ownsServer && !goldSet.ok) fail(`Gold ließ sich nicht setzen: ${JSON.stringify(goldSet)}`);
+  else if (goldSet.ok) console.log('    Servergold gesetzt:', goldSet.player, '→', goldSet.gold);
   game.sendAction({ type: 'vendorView', vendorId: 'haendlerin_lena' });
   await sleep(350);
   await pumpRaf(1);
   if (game.vendorStock?.stock?.length) {
     ok(`Händler führt ${game.vendorStock.stock.length} Waren (Brot ${game.vendorStock.stock[0].price} Gold)`);
-    const goldBefore = goldSet.gold;
-    game.net.on('action_rejected', (m) => {
-      if (m.action === 'vendor_buy') console.log('    Ablehnung:', JSON.stringify(m));
-    });
-    game.sendAction({ type: 'buyItem', vendorId: 'haendlerin_lena', itemId: 'bread', amount: 2 });
-    await sleep(400);
-    await pumpRaf(1);
-    const bread = (game.inventory || []).find(it => it.defId === 'bread');
-    if (bread) ok(`Kauf: 2× Brot, ${game.player?.gold ?? '?'} Gold übrig (vorher ${goldBefore})`);
-    else warn(`Kauf fehlgeschlagen (Gold vorher ${goldBefore})`);
+    if (!goldSet.ok) {
+      // Ohne Gold kein Kauf — Sortiment allein ist schon geprüft.
+      ok('Kauf übersprungen (kein Goldzugriff auf fremdem Server)');
+    } else {
+      const goldBefore = goldSet.gold;
+      game.net.on('action_rejected', (m) => {
+        if (m.action === 'vendor_buy') console.log('    Ablehnung:', JSON.stringify(m));
+      });
+      game.sendAction({ type: 'buyItem', vendorId: 'haendlerin_lena', itemId: 'bread', amount: 2 });
+      await sleep(400);
+      await pumpRaf(1);
+      const bread = (game.inventory || []).find(it => it.defId === 'bread');
+      if (bread) ok(`Kauf: 2× Brot, ${game.player?.gold ?? '?'} Gold übrig (vorher ${goldBefore})`);
+      else fail(`Kauf fehlgeschlagen (Gold vorher ${goldBefore})`);
+    }
   } else {
     fail('Händler lieferte kein Sortiment');
   }
