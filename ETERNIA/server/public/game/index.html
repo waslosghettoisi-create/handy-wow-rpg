@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080a0e">
+  <meta name="description" content="ETERNIA — ein browserbasiertes 3D-Rollenspiel. Server-autoritativ, ohne Installation.">
+  <meta name="color-scheme" content="dark">
+  <title>ETERNIA · Die graue Ebene</title>
+
+  <!--
+    Keine externen Ressourcen: keine CDN-Schriften, keine Symbole aus dem Netz.
+    Der Client muss auch in einer Vorschau ohne Internetzugang vollständig
+    laden — Schrift ist Systemschrift, Grafik sind Emoji und Canvas.
+  -->
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <!--
+    Schichtfolge (siehe style.css):
+      0    #game-canvas   3D-Szene
+      10   #ui           HUD und Fenster (Klicks nur auf einzelnen Elementen)
+      60   #screens      Anmeldung, Charakterauswahl
+      120  .tooltip       (von core.js erzeugt)
+      150  .toast-host    (von core.js erzeugt)
+      200  #boot         Ladebildschirm, verschwindet nach dem Start
+  -->
+
+  <canvas id="game-canvas" aria-label="3D-Welt" role="img"></canvas>
+
+  <div id="ui"></div>
+
+  <div id="screens" class="is-hidden"></div>
+
+  <!-- Ladebildschirm: reines HTML, damit vor dem ersten Skript etwas zu sehen ist -->
+  <div id="boot">
+    <div class="boot-box">
+      <h1 class="boot-title">ETERNIA</h1>
+      <p class="boot-sub">Die graue Ebene</p>
+      <div class="loading-spinner" aria-hidden="true"></div>
+      <p class="boot-hint" id="boot-hint">Gelände wird vorbereitet …</p>
+      <noscript>
+        <p class="boot-hint bad">
+          ETERNIA braucht JavaScript. Ohne Skript gibt es keine Welt — nur diesen Text.
+        </p>
+      </noscript>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

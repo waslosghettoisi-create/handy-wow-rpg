@@ -20,13 +20,52 @@ import {
   consumeItem, damageDurability, repairAll, rollLoot, grantLoot,
   inventoryView, findItem, canFit, allItems
 } from './inventory.js';
+import {
+  socketBonus, socketsOf, jewelView, insertGem, removeGem, grindCost, rollGem, itemUid, GEMS, makeGemItem
+} from './sockets.js';
+import {
+  generateContracts, contractsView, applyProgress, addReputation, FACTIONS, tierOf, factionDiscount
+} from './contracts.js';
+import {
+  ACHIEVEMENTS, achievementOf, collectEvent, checkAchievements,
+  achievementsView, bestiaryView, bestiaryBonus, collectiblesSummary, achievementValue
+} from './collectibles.js';
+import {
+  bankDeposit as econBankDeposit, bankWithdraw as econBankWithdraw, bankDepositGold,
+  bankWithdrawGold, bankExpand, bankView as econBankView, normalizeBank, BANK_RULES
+} from './economy.js';
+import {
+  PROFESSIONS, PROFESSION_ORDER, GATHER_NODES, professionOf, recipeOf, canCraft, craft,
+  gatherYield, rankOf, rankXpNeeded, professionXpFor, makeMaterial, materialCounts,
+  professionView, MATERIALS
+} from './professions.js';
+import {
+  talentModifiers, applyTalentStats, effectiveCost, effectiveCooldown,
+  skillDamageMultiplier, learnTalent, canLearnTalent, allocationView, respecCost,
+  TALENT_RULES, specsOf
+} from './talents.js';
 
 let entitySeq = 1;
+
+/** Welcher Beruf gehört zu einem Sammelknoten? (Erz → Schmied, Kraut → Alchemie/Kräuterkunde) */
+export function professionForNode(node) {
+  // Akzeptiert Knotenobjekte ({ type }) und reine Typstrings ('ore_copper')
+  const type = typeof node === 'string' ? node : (node?.type || '');
+  if (type.startsWith('ore_')) return 'schmiedekunst';
+  if (type.startsWith('herb_')) return 'alchemie';
+  if (type.startsWith('hide_')) return 'lederverarbeitung';
+  if (type.startsWith('essenz_')) return 'verzauberung';
+  return null;                       // unbekannter Knoten hat keinen Beruf
+}
 
 export class Player {
   constructor({ accountId, characterId, name, cls, level = 1, xp = 0, hp = null, mp = null, gold = 0,
     equip = {}, inventory = [], potions = { hp: 2, mp: 1 }, quests = {}, kills = 0, x = 2, z = 8,
-    inv = null, mailbox = [], lootRegister = [] }) {
+    inv = null, mailbox = [], lootRegister = [], talents = null, sockets = null,
+    achievements = null, collectibles = null, titles = null, activeTitle = null, bank = null,
+    professions = null, guildId = null, reputation = null,
+    arenaRating = 1200, arenaWins = 0, arenaLosses = 0,
+    arenaStreak = 0, arenaBest = 0, arenaMatches = 0, spec = null }) {
     this.id = 'p' + (entitySeq++);
     this.kind = 'player';
     this.accountId = accountId;
@@ -38,8 +77,43 @@ export class Player {
     this.gold = gold;
     // Neues Inventarsystem (8 Slots + 48 Plätze). Alte Felder bleiben als Alias erhalten.
     this.inv = (inv && inv.equipment) ? inv : migrateLegacyInventory(equip, inventory).inventory;
+    // Defekte/leere Beutel (alte Spielstände) auf die volle Größe bringen,
+    // sonst wäre jeder Kauf und jede Einlagerung sofort "inventory_full".
+    if (!Array.isArray(this.inv.bag) || this.inv.bag.length < BAG_SIZE) {
+      const fixed = migrateLegacyInventory(this.inv.equipment || {}, (this.inv.bag || []).filter(Boolean)).inventory;
+      this.inv = { ...this.inv, bag: fixed.bag, bagFilter: this.inv.bagFilter || 'all' };
+    }
     this.mailbox = Array.isArray(mailbox) ? mailbox : [];   // Überlauf / Postfach
     this.lootRegister = Array.isArray(lootRegister) ? lootRegister : []; // Duplikatschutz
+    // Talente: { activeSpec, allocation: { specId: { talentId: rank } } }
+    this.talents = talents && typeof talents === 'object'
+      ? { activeSpec: talents.activeSpec || null, allocation: talents.allocation || {} }
+      : { activeSpec: null, allocation: {} };
+    // Sockel: { [itemUid]: [gemId, ...] }
+    this.sockets = sockets && typeof sockets === 'object' ? sockets : {};
+    // Berufe: { [professionId]: { rank, xp } }
+    this.professions = professions && typeof professions === 'object' ? professions : {};
+    this.guildId = guildId || null;
+    this.reputation = reputation && typeof reputation === 'object' ? reputation : {};
+    this.arenaRating = arenaRating;
+    this.arenaWins = arenaWins;
+    this.arenaStreak = arenaStreak;
+    this.arenaBest = arenaBest || arenaRating;
+    this.arenaMatches = arenaMatches;
+    this.arenaLosses = arenaLosses;
+    // Verträge (Zyklus 6): pro Zeitfenster generiert, Fortschritt serverseitig
+    this.contracts = null;
+    // Erfolge, Bestiary, Bank (Zyklus 6)
+    this.achievements = achievements && typeof achievements === 'object'
+      ? { completed: { ...(achievements.completed || {}) }, claimed: { ...(achievements.claimed || {}) } }
+      : { completed: {}, claimed: {} };
+    this.collectibles = collectibles && typeof collectibles === 'object' ? collectibles : {};
+    this.titles = Array.isArray(titles) ? [...titles] : [];
+    this.activeTitle = activeTitle || null;
+    this.bank = bank && typeof bank === 'object' ? bank : {};
+    // Talenteffekte (nur berechnet, nie vom Client gesetzt)
+    this.talentMods = { mult: {}, stat: {}, skills: {}, onHit: {}, actives: [] };
+    this.talentActives = [];
     this.potions = potions;
     this.quests = quests;
     this.kills = kills;
@@ -66,10 +140,24 @@ export class Player {
   // nach dem Laden zeigen sie auf das neue Inventar.
 
   recalcStats() {
-    this.stats = deriveStats({ classDef: CLASSES[this.cls], level: this.level, inv: this.inv });
+    // Sockeljuwelen fließen in die Attributaggregation ein (additiv).
+    const socketAttr = socketBonus(Object.values(this.inv?.equipment || {}).filter(Boolean), this.sockets);
+    const base = deriveStats({
+      classDef: CLASSES[this.cls], level: this.level, inv: this.inv, socketBonusAttr: socketAttr
+    });
+    this.talentMods = talentModifiers({
+      classId: this.cls, allocation: this.talents?.allocation || {}, activeSpec: this.talents?.activeSpec || null
+    });
+    this.talentActives = this.talentMods.actives || [];
+    // Talente kommen NACH der Attributsrechnung obendrauf — die Basisformel
+    // bleibt unverändert, dadurch bleiben alle Paritätstests gültig.
+    this.stats = applyTalentStats(base, this.talentMods);
     this.hp = Math.min(this.hp, this.stats.hp);
     this.mp = Math.min(this.mp, this.stats.mp);
   }
+
+  /** Talentmodifikatoren (immer vorhanden, auch ohne geskillte Talente). */
+  get mods() { return this.talentMods || { mult: {}, stat: {}, skills: {}, onHit: {}, actives: [] }; }
 }
 
 export class Enemy {
@@ -213,7 +301,18 @@ export class ZoneServer {
       barkskin: p.barkskin ? Math.round(p.barkskin.time * 10) / 10 : 0,
       instanceId: p.instanceId || null,
       inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }),
-      mailboxCount: p.mailbox.length
+      mailboxCount: p.mailbox.length,
+      // Talente (Zyklus 6): aktive Spec + Talentfähigkeiten + passive Boni
+      activeSpec: p.talents?.activeSpec || null,
+      talentActives: (p.talentActives || []).map(a => ({ id: a.id, name: a.name, icon: a.icon, cost: a.cost, cd: a.cd })),
+      talentBonus: {
+        dmgPct: p.mods?.mult?.dmg || 0,
+        hastePct: p.mods?.mult?.haste || 0,
+        healPct: p.mods?.mult?.healPower || 0
+      },
+      talentCooldowns: p.talentCooldowns || {},
+      absorb: p.absorb ? Math.round(p.absorb.amount) : 0,
+      talentBuff: p.talentBuff ? { id: p.talentBuff.id, time: Math.round(p.talentBuff.time * 10) / 10 } : null
     };
   }
 
@@ -223,6 +322,46 @@ export class ZoneServer {
 
   enemyView(e) {
     return { id: e.id, type: e.type, name: e.name, x: e.x, z: e.z, facing: e.facing, hp: e.hp, maxHp: e.maxHp, aggro: e.aggro };
+  }
+
+  /* ================= TALENT-AUSLÖSER IM KAMPF ================= */
+
+  /**
+   * Passive Talenteffekte nach einem Treffer anwenden.
+   * Wird von damageEnemy (Spieler trifft Gegner) und hurtPlayer aufgerufen.
+   */
+  applyOnHit(player, { crit = false, amount = 0, spell = false } = {}) {
+    const onHit = player.mods?.onHit || {};
+    if (crit && onHit.critHealPct) {
+      this.healPlayer(player, player.maxHp * onHit.critHealPct, {});
+    }
+    if (spell && onHit.spellLeech && amount > 0) {
+      this.healPlayer(player, amount * onHit.spellLeech, {});
+    }
+    return true;
+  }
+
+  /** Zusatzschaden durch Talentboni (unter 35 % Leben, Verwundbarkeit). */
+  /** Bestiary-Bonus: Schaden gegen einen Gegnertyp (aus Sammelzähler). */
+  bestiaryReward(player, enemyType, gold) {
+    const b = bestiaryBonus(player.collectibles, enemyType);
+    return {
+      ...b,
+      gold: b.lootBonus > 0 ? Math.round(gold * (1 + b.lootBonus)) : gold
+    };
+  }
+
+  talentDamageBonus(player, enemy) {
+    let mult = 1;
+    const onHit = player.mods?.onHit || {};
+    if (onHit.lowHpBonus && player.maxHp > 0 && player.hp / player.maxHp <= (onHit.threshold || 0.35)) {
+      mult += onHit.lowHpBonus;
+    }
+    if (enemy && enemy.vulnerable && enemy.vulnerable.time > 0) {
+      mult += enemy.vulnerable.bonus || 0;
+    }
+    if (player.talentBuff?.damageBonus) mult += player.talentBuff.damageBonus;
+    return mult;
   }
 
   /* ================= EREIGNISSE ================= */
@@ -296,10 +435,23 @@ export class ZoneServer {
     return { ok: true, hits };
   }
 
+  /** Talent-Skill für einen Slot (1 Talent-Slot je Charakter, Index 3). */
+  talentSkillAt(player, slot) {
+    if (slot !== 3) return null;
+    return (player.talentActives || [])[0] || null;
+  }
+
   useSkill(player, slot) {
     const cls = CLASSES[player.cls];
-    const skill = cls.skills[slot];
-    if (!skill) return { ok: false, reason: 'unknown_skill' };
+    // Slot 3 = Talentfähigkeit (nur wenn ein aktives Talent geskillt ist)
+    if (slot === 3) return this.useTalentSkill(player);
+    const baseSkill = cls.skills[slot];
+    if (!baseSkill) return { ok: false, reason: 'unknown_skill' };
+    const skill = {
+      ...baseSkill,
+      cost: effectiveCost(baseSkill, player.mods),
+      cd: effectiveCooldown(baseSkill, player.mods)
+    };
     if (player.dead) return { ok: false, reason: 'dead' };
     if (player.cooldowns[slot] > 0) return { ok: false, reason: 'cooldown', left: player.cooldowns[slot] };
     if (player.mp < skill.cost) return { ok: false, reason: 'mana' };
@@ -316,12 +468,16 @@ export class ZoneServer {
     player.castLock = 0.25;
 
     const result = { skill: skill.id, effects: [] };
+    // Talentboni auf diesen Klassenskill (Schaden, Betäubung, Heilung …)
+    const skillMods = player.mods?.skills?.[skill.id] || {};
+    const dmgMult = skillDamageMultiplier(skill.id, player.mods);
+    const dmgBase = player.stats.dmg * dmgMult;
     const near = (radius) => [...this.enemies.values()].filter(e =>
       !e.dead && this.canTarget(player, e) && Math.hypot(e.x - player.x, e.z - player.z) <= radius);
 
     switch (skill.id) {
       case 'whirlwind': {
-        for (const e of near(3.6)) result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 1.15, { stun: 0.35 }));
+        for (const e of near(3.6)) result.effects.push(this.damageEnemy(player, e, dmgBase * 1.15, { stun: 0.35 }));
         break;
       }
       case 'shieldbash': {
@@ -332,7 +488,7 @@ export class ZoneServer {
         result.dash = { fromX: startX, fromZ: startZ, toX: player.x, toZ: player.z };
         for (const e of [...this.enemies.values()].filter(e2 => !e2.dead && this.canTarget(player, e2) &&
           Math.hypot(e2.x - player.x, e2.z - player.z) <= 3.0)) {
-          result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 1.5, { stun: 1.4 }));
+          result.effects.push(this.damageEnemy(player, e, dmgBase * 1.5, { stun: 1.4 }));
         }
         break;
       }
@@ -347,18 +503,18 @@ export class ZoneServer {
         if (target) player.facing = Math.atan2(target.x - player.x, target.z - player.z);
         // Der Feuerball trifft sofort das Hauptziel, AoE-Hälfte auf Umgebung
         if (target) {
-          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 2.6, { burn: 1 }));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 2.6, { burn: 1 }));
           for (const e of [...this.enemies.values()]) {
             if (e.dead || e === target || !this.canTarget(player, e)) continue;
             if (Math.hypot(e.x - target.x, e.z - target.z) <= 2.2) {
-              result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 1.3, { burn: 1 }));
+              result.effects.push(this.damageEnemy(player, e, dmgBase * 1.3, { burn: 1 }));
             }
           }
         }
         break;
       }
       case 'frostnova': {
-        for (const e of near(6.5)) result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 1.3, { slow: 3 }));
+        for (const e of near(6.5)) result.effects.push(this.damageEnemy(player, e, dmgBase * 1.3, { slow: 3 }));
         break;
       }
       case 'blink': {
@@ -382,7 +538,7 @@ export class ZoneServer {
             if (along <= 0 || along > 9) continue;
             const perp = Math.abs(relX * dirZ - relZ * dirX);
             if (perp > 1.1) continue;
-            result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.85));
+            result.effects.push(this.damageEnemy(player, e, dmgBase * 0.85));
           }
         }
         break;
@@ -396,7 +552,7 @@ export class ZoneServer {
           player.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, target.x + (awayX / len) * 1.3));
           player.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, target.z + (awayZ / len) * 1.3));
           player.facing = Math.atan2(target.x - player.x, target.z - player.z);
-          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 1.6));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 1.6));
         } else {
           player.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, player.x + Math.sin(player.facing) * 4));
           player.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, player.z + Math.cos(player.facing) * 4));
@@ -406,7 +562,7 @@ export class ZoneServer {
       }
       case 'poison': {
         player.buff = { id: 'poison', time: 8, dmgMult: 1.2 };
-        for (const e of near(4)) result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.6, { burn: 1 }));
+        for (const e of near(4)) result.effects.push(this.damageEnemy(player, e, dmgBase * 0.6, { burn: 1 }));
         break;
       }
       /* ---------- Zyklus 4: Paladin ---------- */
@@ -414,23 +570,23 @@ export class ZoneServer {
         const target = this.nearestEnemy(player, 4.5);
         if (target) {
           player.facing = Math.atan2(target.x - player.x, target.z - player.z);
-          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 1.8));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 1.8));
         }
         // Heiliger Stoß heilt zusätzlich leicht (Tank-Sustain)
-        result.heal = this.healPlayer(player, player.maxHp * 0.06);
+        result.heal = this.healPlayer(player, player.maxHp * (0.06 + (skillMods.selfHealPct || 0)), { skillId: 'holystrike', source: player });
         break;
       }
       case 'consecration': {
         // Weihe: Flächenschaden um den Spieler + Gruppe heilen
-        for (const e of near(5)) result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.9));
-        result.groupHeal = this.healGroup(player, player.maxHp * 0.08, 25);
+        for (const e of near(5)) result.effects.push(this.damageEnemy(player, e, dmgBase * 0.9));
+        result.groupHeal = this.healGroup(player, player.maxHp * 0.08, 25, { skillId: 'consecration' });
         break;
       }
       case 'layhands': {
         // Handauflegen: stärkste Heilung im Spiel, heilt das schwächste Gruppenmitglied
         const ally = this.lowestHealthAlly(player, 30) || player;
-        const amount = Math.round(ally.maxHp * 0.55);
-        const healed = this.healPlayer(ally, amount);
+        const amount = Math.round(ally.maxHp * (0.55 + (skillMods.healPct || 0)));
+        const healed = this.healPlayer(ally, amount, { skillId: 'layhands', source: player });
         result.healTarget = { id: ally.id, name: ally.name, amount: healed };
         break;
       }
@@ -438,14 +594,14 @@ export class ZoneServer {
       /* ---------- Zyklus 4: Priester ---------- */
       case 'mend': {
         const ally = this.lowestHealthAlly(player, 30) || player;
-        const healed = this.healPlayer(ally, player.stats.dmg * 3.2 + ally.maxHp * 0.08);
+        const healed = this.healPlayer(ally, dmgBase * 3.2 + ally.maxHp * 0.08, { skillId: 'mend', source: player });
         result.healTarget = { id: ally.id, name: ally.name, amount: healed };
         break;
       }
       case 'renew': {
         // Erneuerung: Heilung über Zeit (HoT)
         const ally = this.lowestHealthAlly(player, 30) || player;
-        this.applyHealOverTime(ally, ally.maxHp * 0.05, 8, player);
+        this.applyHealOverTime(ally, ally.maxHp * (0.05 + (skillMods.healPct || 0)), 8 + (skillMods.durationAdd || 0), player);
         result.hot = { id: ally.id, name: ally.name, seconds: 8 };
         break;
       }
@@ -453,7 +609,7 @@ export class ZoneServer {
         const target = this.nearestEnemy(player, 12);
         if (target) {
           player.facing = Math.atan2(target.x - player.x, target.z - player.z);
-          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 2.2));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 2.2));
         }
         break;
       }
@@ -461,7 +617,7 @@ export class ZoneServer {
       /* ---------- Zyklus 4: Druide ---------- */
       case 'rejuvenation': {
         const ally = this.lowestHealthAlly(player, 30) || player;
-        this.applyHealOverTime(ally, ally.maxHp * 0.06, 10, player);
+        this.applyHealOverTime(ally, ally.maxHp * (0.06 + (skillMods.healPct || 0)), 10, player);
         result.hot = { id: ally.id, name: ally.name, seconds: 10 };
         break;
       }
@@ -469,16 +625,16 @@ export class ZoneServer {
         const target = this.nearestEnemy(player, 13);
         if (target) {
           player.facing = Math.atan2(target.x - player.x, target.z - player.z);
-          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 1.7, { burn: 1 }));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 1.7, { burn: 1 }));
         }
         break;
       }
       case 'barkskin': {
         // Borkenhaut: Schadensreduktion für sich selbst und die Gruppe
         for (const ally of this.groupAllies(player, 30)) {
-          ally.barkskin = { time: 8, reduction: 0.3 };
+          ally.barkskin = { time: 8, reduction: 0.3 + (skillMods.reductionAdd || 0) };
         }
-        player.barkskin = { time: 8, reduction: 0.3 };
+        player.barkskin = { time: 8, reduction: 0.3 + (skillMods.reductionAdd || 0) };
         result.buff = { id: 'barkskin', seconds: 8 };
         break;
       }
@@ -488,7 +644,7 @@ export class ZoneServer {
         const target = this.nearestEnemy(player, 16);
         if (target) {
           player.facing = Math.atan2(target.x - player.x, target.z - player.z);
-          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 2.9));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 2.9));
         }
         break;
       }
@@ -504,7 +660,7 @@ export class ZoneServer {
             const a = Math.atan2(e.x - player.x, e.z - player.z);
             let diff = Math.abs(((a - player.facing + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
             if (diff > Math.PI / 6) continue;
-            result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.9));
+            result.effects.push(this.damageEnemy(player, e, dmgBase * 0.9));
           }
         }
         break;
@@ -516,7 +672,7 @@ export class ZoneServer {
           for (const e of [...this.enemies.values()]) {
             if (e.dead || !this.canTarget(player, e)) continue;
             if (Math.hypot(e.x - target.x, e.z - target.z) > 3.0) continue;
-            result.effects.push(this.damageEnemy(player, e, player.stats.dmg * 0.5, { slow: 5, stun: 0.6 }));
+            result.effects.push(this.damageEnemy(player, e, dmgBase * 0.5, { slow: 5, stun: 0.6 }));
           }
         }
         break;
@@ -527,7 +683,7 @@ export class ZoneServer {
         const target = this.nearestEnemy(player, 13);
         if (target) {
           player.facing = Math.atan2(target.x - player.x, target.z - player.z);
-          result.effects.push(this.damageEnemy(player, target, player.stats.dmg * 2.4));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 2.4));
         }
         break;
       }
@@ -536,7 +692,7 @@ export class ZoneServer {
         if (target) {
           // Verderbnis: starker Schaden über Zeit
           target.burn = Math.max(target.burn, 9);
-          target.burnDps = Math.max(target.burnDps, Math.round(player.stats.dmg * 0.45));
+          target.burnDps = Math.max(target.burnDps, Math.round(dmgBase * 0.45));
           result.effects.push({ enemyId: target.id, dmg: 0, crit: false, hp: Math.round(Math.max(0, target.hp)), dot: 9 });
         }
         break;
@@ -544,7 +700,7 @@ export class ZoneServer {
       case 'lifeDrain': {
         const target = this.nearestEnemy(player, 10);
         if (target) {
-          const hit = this.damageEnemy(player, target, player.stats.dmg * 1.6);
+          const hit = this.damageEnemy(player, target, dmgBase * 1.6);
           if (hit) {
             result.effects.push(hit);
             result.heal = this.healPlayer(player, hit.dmg * 0.6);
@@ -589,7 +745,14 @@ export class ZoneServer {
     if (!this.canTarget(player, enemy)) return null;   // Instanz-Isolation
     const crit = Math.random() < player.stats.crit;
     const buffMult = (player.buff && player.buff.time > 0) ? player.buff.dmgMult : 1;
-    const dmg = rollDamage(baseDmg, crit, buffMult);
+    // Talentboni: niedriges Leben, Verwundbarkeit des Ziels, Wutbuffs
+    const talentMult = this.talentDamageBonus(player, enemy);
+    // Bestiary: Kenntnis des Gegnertyps erhöht den Schaden (getrennter zweiter Schritt)
+    const bestiary = bestiaryBonus(player.collectibles, enemy.type);
+    const bestiaryMult = 1 + (bestiary.damageBonus || 0) + (bestiary.lootBonus || 0) * 0;
+    const dmg = rollDamage(baseDmg * talentMult * bestiaryMult, crit, buffMult);
+    // Passive Talente nach dem Treffer (Kritheilung, Zauberentzug)
+    this.applyOnHit(player, { crit, amount: dmg, spell: !!opts.spell });
 
     enemy.hp -= dmg;
     enemy.aggro = true;
@@ -619,7 +782,9 @@ export class ZoneServer {
     const def = enemy.def;
 
     const xp = Math.round(def.xp);
-    const gold = randomInt(def.gold[0], def.gold[1]);
+    // Bestiary: erkundete Gegnertypen geben mehr Gold (Kenntnis der Schwachstellen)
+    const day = this.bestiaryReward(player, enemy.type, randomInt(def.gold[0], def.gold[1]));
+    const gold = day.gold;
     const drops = [];
 
     if (!enemy.summoned) {
@@ -630,12 +795,18 @@ export class ZoneServer {
     this.gainXp(player, xp);
     this.advanceQuests(player, enemy.type);
 
+    // Erfolge, Bestiary und Gildenquests: Kill zählt (auch für Beschworene)
+    this.collectProgress(player, { type: 'kills', enemy: enemy.type, count: 1 });
+    this.contractProgress(player, { type: 'kills', enemy: enemy.type, count: 1 });
+    if (def.boss) this.collectProgress(player, { type: 'boss', count: 1 });
+
     // Loot: RNG nur serverseitig, Duplikatschutz über lootRegister.
     // Der Killer bekommt seine Beute; jedes weitere Gruppenmitglied in der Zone
     // würfelt UNABHÄNGIG (personal loot) — kein gemeinsames Register, damit
     // niemand einem anderen die Beute wegschnappen kann.
     const roll = rollLoot(enemy.type, { playerLevel: player.level });
     for (const item of roll.items) {
+      this.contractProgress(player, { type: 'kills', enemy: enemy.type, count: 1 });
       const granted = this.grantLootItem(player, item, `enemy:${enemy.id}`);
       if (granted) drops.push(granted);
     }
@@ -701,6 +872,705 @@ export class ZoneServer {
     player.settleDirty = true;
   }
 
+  /* ================= TALENTE (aktive Fähigkeiten) ================= */
+
+  /**
+   * Aktive Talentfähigkeit wirken (Slot 3).
+   * Wie alle Fähigkeiten vollständig serverseitig: Mana, Cooldown, Reichweite,
+   * Zielsuche und Schaden entscheidet der Server. Der Client schickt nur "Slot 3".
+   */
+  useTalentSkill(player) {
+    const active = (player.talentActives || [])[0];
+    if (!active) return { ok: false, reason: 'no_talent_skill' };
+    if (player.dead) return { ok: false, reason: 'dead' };
+    player.talentCooldowns = player.talentCooldowns || {};
+    const left = player.talentCooldowns[active.id] || 0;
+    if (left > 0) return { ok: false, reason: 'cooldown', left };
+    const cost = effectiveCost({ cost: active.cost, id: active.id }, player.mods);
+    if (player.mp < cost) return { ok: false, reason: 'mana', cost, mp: player.mp };
+    if (player.castLock > 0) return { ok: false, reason: 'casting' };
+    if (player.stun > 0) return { ok: false, reason: 'stunned' };
+
+    player.mp -= cost;
+    player.castLock = 0.3;
+    player.talentCooldowns[active.id] = effectiveCooldown({ cd: active.cd }, player.mods);
+
+    const result = { ok: true, skill: active.id, talent: true, effects: [] };
+    this.applyTalentSkill(player, active, result);
+    this.emit({
+      t: 'talent_skill', id: player.id, skill: active.id, name: active.name,
+      cost, result: result.summary || null
+    });
+    return result;
+  }
+
+  /** Wirkung einer aktiven Talentfähigkeit (eine Stelle, klar lesbar). */
+  applyTalentSkill(player, active, result) {
+    const near = (radius) => [...this.enemies.values()].filter(e =>
+      !e.dead && this.canTarget(player, e) && Math.hypot(e.x - player.x, e.z - player.z) <= radius);
+    const dmg = player.stats.dmg * (1 + ((player.mods?.mult?.dmg) || 0));
+    const allies = () => [player, ...(this.groupAllies ? this.groupAllies(player, 30) : [])];
+
+    switch (active.id) {
+      /* ---- Schaden ---- */
+      case 'execute':
+      case 'assassinate':
+      case 'chaosbolt':
+      case 'soulburn':
+      case 'shadowword': {
+        const target = this.nearestEnemy(player, active.range || 3);
+        if (target) {
+          player.facing = Math.atan2(target.x - player.x, target.z - player.z);
+          let mult = active.damagePct || 2.5;
+          // Hinrichtung/Meuchelmord: Bonus unter 30 % Ziel-Leben
+          if ((active.id === 'execute' || active.id === 'assassinate') && target.hp / target.maxHp < 0.3) mult *= 1.5;
+          const hit = this.damageEnemy(player, target, dmg * mult);
+          result.effects.push(hit);
+          result.summary = `${active.name}: ${hit.dmg} Schaden`;
+          if (active.selfHealPct) {
+            result.heal = this.healPlayer(player, hit.dmg * active.selfHealPct);
+          }
+        } else result.summary = `${active.name}: kein Ziel in Reichweite`;
+        break;
+      }
+      case 'inferno':
+      case 'sunstorm':
+      case 'divinejudgment':
+      case 'bladeflurry':
+      case 'arcaneexplosion':
+      case 'explosivetrap': {
+        const touch = near(active.radius || 5);
+        for (const e of touch) {
+          const hit = this.damageEnemy(player, e, dmg * (active.damagePct || 2.0),
+            active.stun ? { stun: active.stun } : {});
+          result.effects.push(hit);
+        }
+        result.summary = `${active.name}: ${touch.length} Ziele getroffen`;
+        break;
+      }
+      case 'divinejudgment':
+        break;
+
+      /* ---- Heilung / Gruppenheilung ---- */
+      case 'hymn':
+      case 'bloom': {
+        const amount = Math.round(player.maxHp * (active.groupHealPct || 0.2));
+        for (const ally of allies()) {
+          this.healPlayer(ally, amount, { skillId: active.id });
+          if (active.duration) this.applyHealOverTime(ally, ally.maxHp * 0.02, active.duration, player);
+        }
+        result.summary = `${active.name}: Gruppe geheilt`;
+        break;
+      }
+      case 'powerword': {
+        const ally = this.lowestHealthAlly(player, 30) || player;
+        ally.absorb = { amount: Math.round(ally.maxHp * (active.absorbPct || 0.3)), time: active.duration || 10 };
+        result.summary = `${active.name}: Schild auf ${ally.name}`;
+        break;
+      }
+      case 'rebirth': {
+        const dead = [...(this.players?.values() || [])].find(p => p.dead && p !== player &&
+          (p.instanceId || null) === (player.instanceId || null));
+        if (dead) {
+          dead.dead = false;
+          dead.hp = Math.round(dead.maxHp * (active.revivePct || 0.5));
+          this.emitTo(dead, { t: 'player_respawned', id: dead.id, x: dead.x, z: dead.z, hp: dead.hp });
+          result.summary = `${active.name}: ${dead.name} wiederbelebt`;
+        } else result.summary = `${active.name}: kein gefallener Verbündeter`;
+        break;
+      }
+
+      /* ---- Buffs / Verteidigung ---- */
+      case 'shieldwall':
+      case 'divineshield':
+      case 'iceblock':
+      case 'berserk':
+      case 'feralrage':
+      case 'shadowdance': {
+        player.talentBuff = {
+          id: active.id,
+          time: active.duration || 8,
+          reduction: active.reduction || 0,
+          armorBonus: active.armorBonus || 0,
+          damageBonus: active.damageBonus || 0,
+          armpenalty: active.armorPenalty || 0,
+          invulnerable: !!active.invulnerable,
+          ccImmune: !!active.ccImmune,
+          stealthStrike: active.stealthStrike || 0
+        };
+        if (active.healPct) this.healPlayer(player, player.maxHp * active.healPct);
+        result.summary = `${active.name} aktiv`;
+        break;
+      }
+      case 'huntersmark': {
+        const target = this.nearestEnemy(player, 20);
+        if (target) {
+          target.vulnerable = { bonus: active.vulnBonus || 0.25, time: active.duration || 12 };
+          result.summary = `${active.name}: ${target.name} markiert`;
+        }
+        break;
+      }
+      case 'summondemon':
+      case 'callpet': {
+        const pet = {
+          id: 'pet' + (entitySeq++),
+          kind: 'pet',
+          ownerId: player.id,
+          name: active.id === 'summondemon' ? 'Diener' : 'Begleiter',
+          hp: Math.round(player.maxHp * 0.4),
+          maxHp: Math.round(player.maxHp * 0.4),
+          dmg: Math.round(player.stats.dmg * 0.45),
+          x: player.x + 1.2, z: player.z,
+          facing: player.facing,
+          dead: false,
+          despawn: active.duration || 30
+        };
+        this.pets = this.pets || new Map();
+        this.pets.set(pet.id, pet);
+        this.emitTo(player, { t: 'pet_summoned', id: pet.id, name: pet.name });
+        result.summary = `${pet.name} beschworen`;
+        break;
+      }
+      default:
+        result.summary = `${active.name}: keine Wirkung definiert`;
+        break;
+    }
+    return result;
+  }
+
+  /* ================= TALENT-VERWALTUNG ================= */
+
+  /** Talentansicht für den Client (Punkte, Ränge, Sperren). */
+  talentView(player) {
+    return allocationView({
+      classId: player.cls,
+      level: player.level,
+      allocation: player.talents?.allocation || {},
+      activeSpec: player.talents?.activeSpec || null
+    });
+  }
+
+  /** Talent lernen — vollständig serverseitig geprüft. */
+  learnTalent(player, talentId) {
+    const res = learnTalent({
+      classId: player.cls, level: player.level,
+      allocation: player.talents?.allocation || {}, talentId
+    });
+    if (!res.ok) return res;
+    player.talents.allocation = res.allocation;
+    // Aktive Spec automatisch setzen, wenn noch keine gewählt ist
+    if (!player.talents.activeSpec) player.talents.activeSpec = res.specId;
+    player.recalcStats();
+    player.hp = Math.min(player.hp, player.maxHp);
+    player.settleDirty = true;
+    return { ok: true, view: this.talentView(player), rank: res.rank, specId: res.specId };
+  }
+
+  /** Spezialisierung wählen (bestimmt die aktiven Talentfähigkeiten). */
+  chooseSpec(player, specId) {
+    if (player.level < TALENT_RULES.specLevel) {
+      return { ok: false, reason: 'level_too_low', required: TALENT_RULES.specLevel };
+    }
+    const spec = specsOf(player.cls).find(s => s.id === specId);
+    if (!spec) return { ok: false, reason: 'unknown_spec' };
+    player.talents.activeSpec = specId;
+    player.recalcStats();
+    player.settleDirty = true;
+    return { ok: true, view: this.talentView(player) };
+  }
+
+  /** Talente zurücksetzen (kostet Gold). */
+  respec(player) {
+    const spent = Object.values(player.talents?.allocation || {})
+      .reduce((n, spec) => n + Object.values(spec).reduce((m, r) => m + r, 0), 0);
+    if (spent === 0) return { ok: false, reason: 'nothing_to_reset' };
+    const cost = respecCost(player.level, spent);
+    if (player.gold < cost) return { ok: false, reason: 'not_enough_gold', cost, gold: player.gold };
+    player.gold -= cost;
+    player.talents.allocation = {};
+    player.recalcStats();
+    player.hp = Math.min(player.hp, player.maxHp);
+    player.settleDirty = true;
+    return { ok: true, cost, view: this.talentView(player) };
+  }
+
+  /* ================= ERFOLGE / BESTIARY ================= */
+
+  /** Sammelzähler für ein Ereignis fortschreiben und Erfolge prüfen. */
+  collectProgress(player, event) {
+    if (!player) return [];
+    player.collectibles = collectEvent(player.collectibles || {}, event);
+    player.settleDirty = true;
+
+    // Momentwerte für Erfolgsprüfungen
+    const ctx = {
+      collectibles: player.collectibles,
+      level: player.level,
+      gold: player.gold,
+      talentPoints: Object.values(player.talents?.allocation || {})
+        .reduce((n, spec) => n + Object.values(spec).reduce((m, r) => m + (Number(r) || 0), 0), 0),
+      professionRank: Math.max(0, ...Object.entries(player.professions || {}).map(([id, e]) => {
+        try { return rankOf(id, e.xp || 0).rank; } catch { return 0; }
+      })),
+      reputation: Math.max(0, ...Object.values(player.reputation || {})),
+      sockets: Object.values(player.sockets || {}).reduce((n, list) => n + (list || []).filter(Boolean).length, 0)
+    };
+
+    const res = checkAchievements(player.achievements, ctx);
+    const fresh = [];
+    for (const ach of res.completed) {
+      player.achievements = player.achievements || { completed: {}, claimed: {} };
+      player.achievements.completed = player.achievements.completed || {};
+      player.achievements.completed[ach.id] = { at: Date.now(), points: ach.points };
+      fresh.push({ id: ach.id, name: ach.name, icon: ach.icon, points: ach.points, reward: ach.reward });
+      this.emitTo(player, {
+        t: 'achievement', id: ach.id, name: ach.name, icon: ach.icon,
+        description: ach.description, points: ach.points, reward: ach.reward
+      });
+    }
+    if (fresh.length) player.settleDirty = true;
+    return fresh;
+  }
+
+  /** Erfolgsansicht inklusive Titeln. */
+  achievementView(player) {
+    const ctx = {
+      collectibles: player.collectibles,
+      level: player.level,
+      gold: player.gold,
+      talentPoints: Object.values(player.talents?.allocation || {})
+        .reduce((n, spec) => n + Object.values(spec).reduce((m, r) => m + (Number(r) || 0), 0), 0),
+      professionRank: Math.max(0, ...Object.entries(player.professions || {}).map(([id, e]) => {
+        try { return rankOf(id, e.xp || 0).rank; } catch { return 0; }
+      })),
+      reputation: Math.max(0, ...Object.values(player.reputation || {})),
+      sockets: Object.values(player.sockets || {}).reduce((n, list) => n + (list || []).filter(Boolean).length, 0)
+    };
+    return {
+      ...achievementsView(player.achievements, ctx),
+      activeTitle: player.activeTitle || null,
+      bestiary: bestiaryView(player.collectibles),
+      summary: collectiblesSummary(player.collectibles)
+    };
+  }
+
+  /** Erfolgsbelohnung abholen (Gold, XP, Titel). */
+  claimAchievement(player, achievementId) {
+    const ach = achievementOf(achievementId);
+    if (!ach) return { ok: false, reason: 'unknown_achievement' };
+    player.achievements = player.achievements || { completed: {}, claimed: {} };
+    player.achievements.claimed = player.achievements.claimed || {};
+    if (!player.achievements.completed?.[achievementId]) return { ok: false, reason: 'not_completed' };
+    if (player.achievements.claimed[achievementId]) return { ok: false, reason: 'already_claimed' };
+
+    player.achievements.claimed[achievementId] = Date.now();
+    const r = ach.reward || {};
+    if (r.gold) player.gold += r.gold;
+    if (r.xp) this.gainXp(player, r.xp);
+    if (r.title) {
+      player.titles = player.titles || [];
+      if (!player.titles.includes(r.title)) player.titles.push(r.title);
+    }
+    player.settleDirty = true;
+    return {
+      ok: true, gold: r.gold || 0, xp: r.xp || 0, title: r.title || null,
+      view: this.achievementView(player), you: this.selfView(player)
+    };
+  }
+
+  /** Titel anlegen (muss verdient sein). */
+  setTitle(player, title) {
+    if (!title) { player.activeTitle = null; player.settleDirty = true; return { ok: true, title: null }; }
+    const owned = (player.titles || []).includes(title);
+    if (!owned) return { ok: false, reason: 'title_not_owned' };
+    player.activeTitle = title;
+    player.settleDirty = true;
+    return { ok: true, title };
+  }
+
+  /** Bestiary-Bonus gegen einen Gegnertyp (Schaden und Beute). */
+  bestiaryFor(player, enemyType) {
+    return bestiaryBonus(player.collectibles, enemyType);
+  }
+
+  /* ================= BANK / KONTOR ================= */
+
+  bankView(player) {
+    player.bank = normalizeBank(player.bank);
+    return { ...econBankView(player.bank), rules: BANK_RULES };
+  }
+
+  bankDeposit(player, item) {
+    player.bank = normalizeBank(player.bank);
+    const res = econBankDeposit(player.bank, item);
+    if (!res.ok) return res;
+    player.bank = res.bank;
+    player.settleDirty = true;
+    return { ok: true, index: res.index, view: this.bankView(player) };
+  }
+
+  bankWithdraw(player, index) {
+    const res = econBankWithdraw(player.bank, Number(index));
+    if (!res.ok) return res;
+    player.bank = res.bank;
+    player.settleDirty = true;
+    return { ok: true, item: res.item, view: this.bankView(player) };
+  }
+
+  bankDepositGold(player, amount) {
+    const res = bankDepositGold(player.bank, { amount, gold: player.gold });
+    if (!res.ok) return res;
+    player.gold -= res.amount;
+    player.bank = res.bank;
+    player.settleDirty = true;
+    return { ok: true, amount: res.amount, view: this.bankView(player) };
+  }
+
+  bankWithdrawGold(player, amount) {
+    const res = bankWithdrawGold(player.bank, { amount });
+    if (!res.ok) return res;
+    player.gold += res.amount;
+    player.bank = res.bank;
+    player.settleDirty = true;
+    return { ok: true, amount: res.amount, view: this.bankView(player) };
+  }
+
+  bankExpand(player) {
+    const res = bankExpand(player.bank, { gold: player.gold });
+    if (!res.ok) return res;
+    player.gold -= res.cost;
+    player.bank = res.bank;
+    player.settleDirty = true;
+    return { ok: true, cost: res.cost, view: this.bankView(player) };
+  }
+
+  /* ================= VERTRÄGE / RUF ================= */
+
+  /** Verträge für den aktuellen Zeitraum sicherstellen (lazy, deterministisch). */
+  ensureContracts(player) {
+    const fresh = generateContracts({ charId: player.characterId, level: player.level });
+    const cur = player.contracts;
+    const sameDay = cur && cur.window?.day === fresh.window.day;
+    const sameWeek = cur && cur.window?.week === fresh.window.week;
+    if (!cur || !sameDay || !sameWeek) {
+      // Fortschritt des alten Fensters verwerfen; erledigte Verträge bleiben bezahlt.
+      player.contracts = {
+        window: fresh.window,
+        daily: fresh.daily.map(c => ({ ...c, progress: 0, completed: false, claimed: false })),
+        weekly: sameWeek ? (cur.weekly || []) : fresh.weekly.map(c => ({ ...c, progress: 0, completed: false, claimed: false }))
+      };
+      // Bei Tageswechsel die täglichen neu erzeugen, wöchentliche behalten
+      if (sameWeek && !sameDay) {
+        player.contracts.weekly = (cur.weekly || []).map(c => ({ ...c }));
+      }
+      player.settleDirty = true;
+    }
+    return player.contracts;
+  }
+
+  /** Vertragsansicht inkl. Ruf. */
+  contractView(player) {
+    const state = this.ensureContracts(player);
+    return {
+      ...contractsView({ ...state, unlocked: player.level >= 5 }, player.reputation || {}),
+      dailyResetIn: state.daily[0]?.expiresIn || 0,
+      weeklyResetIn: state.weekly[0]?.expiresIn || 0
+    };
+  }
+
+  /**
+   * Ein Spielereignis auf alle Verträge anwenden.
+   * Wird bei Kill, Sammeln, Handwerk, Heilung, Abschluss und Ausgaben gerufen.
+   */
+  contractProgress(player, event) {
+    if (!player) return [];
+    // Gildenquests laufen unabhängig vom Charakterlevel
+    if (this.guilds) {
+      const res = this.guilds.progress({ player, event });
+      if (res) this.emitTo(player, { t: 'guild_quest_progress', ...res });
+    }
+    if (player.level < 5) return [];
+    const state = this.ensureContracts(player);
+    const changed = [];
+    for (const list of [state.daily, state.weekly]) {
+      for (const contract of list) {
+        const res = applyProgress(contract, event);
+        if (!res.changed) continue;
+        changed.push({ id: contract.id, name: contract.name, progress: contract.progress, count: contract.target.count });
+        if (res.completed) {
+          this.emitTo(player, {
+            t: 'contract_complete', id: contract.id, name: contract.name,
+            rewards: contract.rewards, faction: contract.faction
+          });
+        }
+      }
+    }
+    if (changed.length) {
+      player.settleDirty = true;
+      this.emitTo(player, { t: 'contract_progress', changed });
+    }
+    return changed;
+  }
+
+  /** Vertrag abgeben: Belohnung (Gold, XP, Ruf) vergibt ausschließlich der Server. */
+  claimContract(player, contractId) {
+    const state = this.ensureContracts(player);
+    const contract = [...state.daily, ...state.weekly].find(c => c.id === contractId);
+    if (!contract) return { ok: false, reason: 'unknown_contract' };
+    if (!contract.completed) return { ok: false, reason: 'not_completed', progress: contract.progress };
+    if (contract.claimed) return { ok: false, reason: 'already_claimed' };
+
+    contract.claimed = true;
+    const r = contract.rewards;
+    if (r.gold) player.gold += r.gold;
+    if (r.xp) this.gainXp(player, r.xp);
+    let rep = null;
+    if (r.rep && FACTIONS[contract.faction]) {
+      player.reputation = player.reputation || {};
+      rep = addReputation(player.reputation, contract.faction, r.rep);
+      if (rep.tierChanged) {
+        this.emitTo(player, {
+          t: 'reputation_tier', faction: contract.faction,
+          factionName: FACTIONS[contract.faction].name, tier: rep.tier, tierName: rep.tierName
+        });
+      }
+    }
+    player.settleDirty = true;
+    return {
+      ok: true, gold: r.gold, xp: r.xp, rep,
+      view: this.contractView(player), you: this.selfView(player)
+    };
+  }
+
+  /* ================= BERUFE / SAMMELN / HANDWERK ================= */
+
+  /** Sammelknoten-Zustand (Respawn serverseitig). */
+  initGatherNodes() {
+    if (this.gatherNodes) return;
+    this.gatherNodes = new Map();
+    for (const node of GATHER_NODES) {
+      this.gatherNodes.set(node.id, { ...node, depletedUntil: 0 });
+    }
+    this.gatherByCharacter = new Map();  // charId -> letzter Knoten (Anti-Spam)
+  }
+
+  /** Alle Knoten mit Zustand (für Karte/Minimap im Client). */
+  gatherNodeView(player = null) {
+    this.initGatherNodes();
+    const now = Date.now();
+    return [...this.gatherNodes.values()].map(n => {
+      const entry = player ? player.professions?.[professionForNode(n)] : null;
+      const rank = entry ? rankOf(professionForNode(n), entry.xp || 0).rank : 0;
+      return {
+        id: n.id,
+        type: n.type,
+        name: MATERIALS[n.type]?.name || n.type,
+        icon: MATERIALS[n.type]?.icon || '❓',
+        x: n.x, z: n.z, tier: n.tier,
+        available: n.depletedUntil <= now,
+        respawnIn: Math.max(0, Math.ceil((n.depletedUntil - now) / 1000)),
+        rankTooLow: player ? rank + 1 < n.tier : false
+      };
+    });
+  }
+
+  /**
+   * Welcher GELERNTE Beruf des Spielers darf diesen Knoten abbauen?
+   * Kräuterkunde sammelt ebenfalls Kräuter, daher gewinnt bei mehreren
+   * passenden Berufen der gelernte; ohne passenden Beruf gibt es kein Sammeln.
+   */
+  gatheringProfessionFor(player, node) {
+    const primary = professionForNode(node);
+    if (primary && player.professions?.[primary]) return primary;
+    const prefix = String(node?.type || '').split('_')[0];
+    for (const id of Object.keys(player.professions || {})) {
+      const prof = PROFESSIONS[id];
+      if (prof && prof.gathers === prefix) return id;
+    }
+    return primary && player.professions?.[primary] ? primary : null;
+  }
+
+  /** Beruf des Spielers für einen Knoten (oder null). */
+  professionForPlayerNode(player, node) {
+    return this.gatheringProfessionFor(player, node);
+  }
+
+  /**
+   * Material sammeln. Reichweite, Respawn, Berufsrang und Ausbeute prüft der Server.
+   */
+  gather(player, nodeId) {
+    this.initGatherNodes();
+    const node = this.gatherNodes.get(String(nodeId));
+    if (!node) return { ok: false, reason: 'unknown_node' };
+    if (player.dead) return { ok: false, reason: 'dead' };
+    const d = Math.hypot(player.x - node.x, player.z - node.z);
+    if (d > 4.5) return { ok: false, reason: 'too_far', distance: Math.round(d * 10) / 10 };
+
+    const now = Date.now();
+    if (node.depletedUntil > now) {
+      return { ok: false, reason: 'depleted', respawnIn: Math.ceil((node.depletedUntil - now) / 1000) };
+    }
+
+    const profId = this.gatheringProfessionFor(player, node);
+    if (!profId) return { ok: false, reason: 'no_profession' };
+    const entry = player.professions?.[profId];
+    const rank = entry ? rankOf(profId, entry.xp || 0).rank : 0;
+    const res = gatherYield({ node, rank, rng: this.rng || Math.random });
+    if (!res.ok) return { ...res, profession: profId };
+
+    // Material ins Inventar (Beutel, sonst Postfach)
+    const item = makeMaterial(res.defId, res.count);
+    const granted = this.grantLootItem(player, item, `gather:${node.id}:${Date.now()}`);
+    node.depletedUntil = now + node.respawn * 1000;
+
+    // Berufs-XP
+    const xp = professionXpFor(node);
+    player.professions[profId] = { rank: 0, xp: (entry?.xp || 0) + xp };
+    const after = rankOf(profId, player.professions[profId].xp);
+    if (after.rank !== rank) {
+      this.emitTo(player, { t: 'profession_rank', profession: profId, rank: after.rank, rankName: after.name });
+    }
+    player.settleDirty = true;
+
+    this.contractProgress(player, { type: 'gather', defId: res.defId, count: res.count });
+    this.emitTo(player, {
+      t: 'gather_result', nodeId: node.id, defId: res.defId, count: res.count,
+      name: res.material.name, icon: res.material.icon, xp,
+      mailbox: !!(granted && granted.mailbox)
+    });
+    return { ok: true, defId: res.defId, count: res.count, xp, view: professionView(player) };
+  }
+
+  /** Beruf lernen (max. zwei gleichzeitig, klassische MMORPG-Regel). */
+  learnProfession(player, professionId) {
+    const prof = professionOf(professionId);
+    if (!prof) return { ok: false, reason: 'unknown_profession' };
+    if (player.professions[professionId]) return { ok: false, reason: 'already_known' };
+    const known = Object.keys(player.professions).filter(id => PROFESSIONS[id]);
+    if (known.length >= 2) return { ok: false, reason: 'profession_slots_full', max: 2, known };
+    player.professions[professionId] = { rank: 1, xp: 0 };
+    player.settleDirty = true;
+    return { ok: true, view: professionView(player) };
+  }
+
+  /** Rezept herstellen. Material wird verbraucht, Ergebnis serverseitig erzeugt. */
+  craft(player, recipeId) {
+    const found = recipeOf(recipeId);
+    if (!found) return { ok: false, reason: 'unknown_recipe' };
+    const profId = found.profession.id;
+    const entry = player.professions?.[profId];
+    if (!entry) return { ok: false, reason: 'profession_unknown' };
+    const rank = rankOf(profId, entry.xp || 0).rank;
+    const materials = materialCounts(player);
+
+    const check = canCraft({ professionId: profId, rank, recipeId, materials, gold: player.gold });
+    if (!check.ok) return check;
+
+    // Materialien verbrauchen (aus dem Beutel)
+    for (const [defId, count] of Object.entries(found.recipe.requires)) {
+      if (!count) continue;
+      let left = count;
+      for (const slot of player.inv.bag) {
+        if (!slot || slot.defId !== defId || left <= 0) continue;
+        const take = Math.min(left, slot.count || 1);
+        slot.count -= take;
+        left -= take;
+        if (slot.count <= 0) {
+          const idx = player.inv.bag.indexOf(slot);
+          if (idx >= 0) player.inv.bag[idx] = null;
+        }
+      }
+    }
+
+    const result = craft({ recipeId, level: player.level, rng: this.rng || Math.random });
+    if (!result.ok) return result;
+
+    const delivered = [];
+    for (const item of result.items || []) {
+      const granted = this.grantLootItem(player, item, `craft:${recipeId}:${Date.now()}:${Math.random()}`);
+      delivered.push({ name: item.name, mailbox: !!(granted && granted.mailbox) });
+    }
+    if (result.potions) {
+      for (const [kind, n] of Object.entries(result.potions)) {
+        player.potions[kind] = (player.potions[kind] || 0) + n;
+      }
+    }
+    if (result.buff) {
+      player.buff = { time: result.buff.seconds, dmgMult: 1 + (result.buff.stat === 'dmg' ? result.buff.pct : 0) };
+    }
+    if (result.repair) {
+      const items = Object.values(player.inv.equipment).filter(Boolean);
+      for (const it of items) {
+        if (it.maxDurability > 0) it.durability = Math.max(it.durability, Math.round(it.maxDurability * (1 - result.repair.pct)));
+      }
+      player.recalcStats();
+    }
+
+    this.contractProgress(player, { type: 'craft', count: 1 });
+    const xp = professionXpFor(found.recipe);
+    player.professions[profId].xp = (entry.xp || 0) + xp;
+    const after = rankOf(profId, player.professions[profId].xp);
+    if (after.rank > rank) {
+      this.emitTo(player, { t: 'profession_rank', profession: profId, rank: after.rank, rankName: after.name });
+    }
+    player.settleDirty = true;
+
+    return {
+      ok: true, quality: result.quality, delivered, xp,
+      view: professionView(player), you: this.selfView(player)
+    };
+  }
+
+  /* ================= SOCKEL / JUWELEN ================= */
+
+  /** Sockelübersicht aller ausgerüsteten Items. */
+  socketView(player) {
+    const items = Object.values(player.inv?.equipment || {}).filter(Boolean);
+    return {
+      items: items.filter(it => Array.isArray(it.sockets) && it.sockets.length).map(it => jewelView(it, player.sockets)),
+      gems: (player.inv?.bag || []).filter(it => it && it.gemId).map(it => ({ uid: it.uid, gemId: it.gemId, name: GEMS[it.gemId]?.name || it.name }))
+    };
+  }
+
+  /** Juwel einsetzen — Sockelfarbe, Belegung und Besitz werden serverseitig geprüft. */
+  socketGem(player, { uid, socketIndex, gemId }) {
+    const equipped = Object.values(player.inv?.equipment || {}).filter(Boolean);
+    const item = equipped.find(it => itemUid(it) === uid);
+    if (!item) return { ok: false, reason: 'not_equipped' };
+    // Juwel muss im Beutel liegen
+    const gemIndex = (player.inv?.bag || []).findIndex(it => it && it.gemId === gemId);
+    if (gemIndex < 0) return { ok: false, reason: 'gem_not_owned' };
+    const res = insertGem({ item, playerSockets: player.sockets, socketIndex, gemId });
+    if (!res.ok) return res;
+    // Juwel aus dem Beutel entfernen
+    player.inv.bag[gemIndex] = null;
+    player.sockets = res.sockets;
+    player.recalcStats();
+    player.settleDirty = true;
+    return { ok: true, view: this.socketView(player), you: this.selfView(player) };
+  }
+
+  /** Juwel entfernen (kostet Gold). */
+  unsocketGem(player, { uid, socketIndex }) {
+    const equipped = Object.values(player.inv?.equipment || {}).filter(Boolean);
+    const item = equipped.find(it => itemUid(it) === uid);
+    if (!item) return { ok: false, reason: 'not_equipped' };
+    const res = removeGem({ item, playerSockets: player.sockets, socketIndex });
+    if (!res.ok) return res;
+    const cost = grindCost(res.gemId);
+    if (player.gold < cost) return { ok: false, reason: 'not_enough_gold', cost, gold: player.gold };
+    player.gold -= cost;
+    player.sockets = res.sockets;
+    // Juwel zurück in den Beutel (oder Postfach)
+    const slot = (player.inv.bag || []).indexOf(null);
+    const gemItem = makeGemItem(res.gemId);
+    if (slot >= 0) player.inv.bag[slot] = gemItem;
+    else { player.mailbox.push(gemItem); this.emitTo(player, { t: 'mailbox_item', item: gemItem }); }
+    player.recalcStats();
+    player.settleDirty = true;
+    return { ok: true, cost, view: this.socketView(player), you: this.selfView(player) };
+  }
+
   /* ================= GRUPPEN-HEILUNG (Zyklus 4) ================= */
 
   /** Alle Spieler derselben Umgebung (Hauptwelt oder gleiche Instanz) im Umkreis. */
@@ -726,9 +1596,11 @@ export class ZoneServer {
   }
 
   /** Heilung an alle Verbündeten; gibt die tatsächlich geheilte Gesamtmenge zurück. */
-  healGroup(player, amountEach, radius = 25) {
+  healGroup(player, amountEach, radius = 25, opts = {}) {
     let total = 0;
-    for (const ally of this.groupAllies(player, radius)) total += this.healPlayer(ally, amountEach);
+    for (const ally of this.groupAllies(player, radius)) {
+      total += this.healPlayer(ally, amountEach, { ...opts, source: player });
+    }
     return total;
   }
 
@@ -743,21 +1615,61 @@ export class ZoneServer {
     this.emitTo(target, { t: 'hot_applied', seconds, perSecond: Math.round(perSecond) });
   }
 
-  healPlayer(player, amount) {
+  /**
+   * Heilung anwenden. Talentbonus (healPower) und Skill-spezifische Aufschläge
+   * kommen hier zentral obendrauf — Heilung ist damit genauso autoritativ wie Schaden.
+   */
+  healPlayer(player, amount, opts = {}) {
+    const global = player.mods?.mult?.healPower || 0;
+    const skillBonus = opts.skillId ? (player.mods?.skills?.[opts.skillId]?.healPct || 0) : 0;
+    amount = amount * (1 + global) * (1 + skillBonus);
     const before = player.hp;
     player.hp = Math.min(player.maxHp, player.hp + amount);
     const healed = Math.round(player.hp - before);
-    if (healed > 0) this.emitTo(player, { t: 'heal', id: player.id, amount: healed, hp: player.hp });
+    if (healed > 0) {
+      this.emitTo(player, { t: 'heal', id: player.id, amount: healed, hp: player.hp });
+      // Heilung zählt für Verträge des Heilers (nicht des Geheilten)
+      if (opts.source && opts.source !== player) {
+        this.contractProgress(opts.source, { type: 'heal', amount: healed });
+      }
+    }
     return healed;
   }
 
   hurtPlayer(player, rawDamage) {
     if (player.dead) return 0;
-    let dmg = mitigate(rawDamage, player.stats.arm);
+
+    // Talent: Eisblock — unverwundbar, solange aktiv
+    if (player.talentBuff && player.talentBuff.invulnerable) return 0;
+
+    // Talent: Rüstungsbonus (Schildwall, Wildwut, Göttlicher Schild)
+    const buffArmor = player.talentBuff?.armorBonus || 0;
+    const armor = player.stats.arm * (1 + buffArmor);
+    let dmg = mitigate(rawDamage, armor);
+
+    // Talent: erlittener Schaden (z. B. "Gegenwehr" −6 %)
+    const taken = player.mods?.mult?.damageTaken || 0;
+    if (taken) dmg = Math.max(1, Math.round(dmg * (1 + taken)));
+
+    // Talent: Schadensreduktion aus Buffs (Schildwall 40 %)
+    const buffRed = player.talentBuff?.reduction || 0;
+    if (buffRed) dmg = Math.max(1, Math.round(dmg * (1 - buffRed)));
+
     // Borkenhaut reduziert den Schaden prozentual (nach Rüstung)
     if (player.barkskin && player.barkskin.time > 0) {
       dmg = Math.max(1, Math.round(dmg * (1 - player.barkskin.reduction)));
     }
+
+    // Talent: absorbierender Schild (Machtwort)
+    if (player.absorb && player.absorb.amount > 0) {
+      const absorbed = Math.min(player.absorb.amount, dmg);
+      player.absorb.amount -= absorbed;
+      dmg -= absorbed;
+      if (player.absorb.amount <= 0) player.absorb = null;
+      this.emitTo(player, { t: 'absorbed', id: player.id, amount: absorbed, hp: player.hp });
+      if (dmg <= 0) { player.combatTimer = 5; this.emit({ t: 'combat', id: player.id, hp: player.hp, dmg: 0 }); return 0; }
+    }
+
     player.hp = Math.max(0, player.hp - dmg);
     player.combatTimer = 5;
     player.inCombat = true;
@@ -876,7 +1788,9 @@ export class ZoneServer {
 
     const current = item.slot ? player.inv.equipment[item.slot] : null;
     const levelOk = (item.levelReq || 1) <= player.level;
-    const better = item.kind === 'equipment' && levelOk &&
+    // Nur echte Ausrüstung wird automatisch angelegt. Materialien, Juwelen und
+    // Verbrauchsgüter wandern immer in den Beutel (sonst würden Berufe den Slot belegen).
+    const better = item.kind === 'equipment' && !item.gemId && !item.material && levelOk &&
       (!current || itemScore(item) > itemScore(current));
 
     if (better) {
@@ -1122,6 +2036,21 @@ export class ZoneServer {
         if (healed > 0) {
           p.hp = Math.min(p.maxHp, p.hp + healed);
           p.combatTimer = Math.max(p.combatTimer, 2);
+        }
+      }
+      // Talentbuff (Schildwall, Eisblock, Berserkerwut …)
+      if (p.talentBuff) {
+        p.talentBuff.time -= dt;
+        if (p.talentBuff.time <= 0) p.talentBuff = null;
+      }
+      if (p.absorb) {
+        p.absorb.time -= dt;
+        if (p.absorb.time <= 0) p.absorb = null;
+      }
+      // Talent-Cooldowns herunterzählen
+      if (p.talentCooldowns) {
+        for (const k of Object.keys(p.talentCooldowns)) {
+          p.talentCooldowns[k] = Math.max(0, Math.round((p.talentCooldowns[k] - dt) * 100) / 100);
         }
       }
       // Borkenhaut (Druide): zeitlich begrenzte Schadensreduktion

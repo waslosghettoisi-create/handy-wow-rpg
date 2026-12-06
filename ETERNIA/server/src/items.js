@@ -1,3 +1,5 @@
+import { socketsForSlot } from './sockets.js';
+
 /**
  * ETERNIA · Item-Datenmodell (Server, verbindliche Quelle)
  * ========================================================
@@ -228,7 +230,10 @@ export function makeEquipment(ilvl, opts = {}) {
     iconId: `icon_${meta.icon}`,
     maxDurability: 100,
     durability: 100,
-    affixes: []
+    affixes: [],
+    // Sockel (Zyklus 6): Farben der verfügbaren Sockelplätze, abhängig von Slot + Rarität.
+    // Leer bei niedrigen Raritäten — dann ist das Item exakt wie vorher.
+    sockets: socketsForSlot(slot, { rarity: rarity.id, rng })
   };
 
   // Grundwert je Slot
@@ -347,7 +352,7 @@ export function validateItem(raw) {
   if (typeof item.itemId !== 'string' || !/^i[0-9a-f-]{6,}/.test(item.itemId)) {
     return { ok: false, reason: 'bad_item_id' };
   }
-  if (!['equipment', 'material', 'consumable'].includes(item.kind)) {
+  if (!['equipment', 'material', 'consumable', 'gem'].includes(item.kind)) {
     return { ok: false, reason: 'bad_kind' };
   }
   if (!RARITY_BY_ID[item.rarity]) return { ok: false, reason: 'bad_rarity' };
@@ -365,6 +370,33 @@ export function validateItem(raw) {
     item.stackSize = 1;
     item.durability = Math.max(0, Math.min(item.maxDurability || 100, item.durability ?? 100));
     item.maxDurability = item.maxDurability || 100;
+  } else if (item.kind === 'gem') {
+    // Juwelen stammen aus sockets.js; geprüft wird nur die Form, nicht die Stärke
+    if (typeof item.gemId !== 'string' || !item.gemId) return { ok: false, reason: 'bad_gem' };
+    item.stackSize = 1;
+    item.count = 1;
+    item.slot = null;
+    item.durability = 0;
+    item.maxDurability = 0;
+    item.ilvl = Math.max(1, Math.min(1000, Math.round(item.ilvl || 1)));
+    item.levelReq = Math.max(1, Math.min(100, Math.round(item.levelReq || 1)));
+    if (typeof item.sellValue !== 'number' || item.sellValue < 0) item.sellValue = 0;
+  } else if (item.kind === 'material' && !STACKABLES[item.defId]) {
+    // Berufsmaterialien (professions.js) haben keinen Eintrag in STACKABLES.
+    // Sie werden über ihre Form geprüft: defId-Präfix + Menge im gültigen Bereich.
+    if (!/^[a-z]+_[a-z0-9_äöü]+$/i.test(String(item.defId || ''))) {
+      return { ok: false, reason: 'unknown_stackable' };
+    }
+    if (!Number.isInteger(item.count) || item.count < 1 || item.count > 50) {
+      return { ok: false, reason: 'bad_count' };
+    }
+    item.stackSize = 50;
+    item.slot = null;
+    item.durability = 0;
+    item.maxDurability = 0;
+    if (!Number.isInteger(item.ilvl) || item.ilvl < 1) item.ilvl = 1;
+    if (!Number.isInteger(item.levelReq) || item.levelReq < 1) item.levelReq = 1;
+    if (typeof item.sellValue !== 'number' || item.sellValue < 0) item.sellValue = 0;
   } else {
     const def = STACKABLES[item.defId];
     if (!def) return { ok: false, reason: 'unknown_stackable' };

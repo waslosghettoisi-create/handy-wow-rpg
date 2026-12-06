@@ -10,6 +10,44 @@
  */
 
 import crypto from 'node:crypto';
+import { makeEquipment, makeStackable } from './items.js';
+
+/**
+ * Startausrüstung und -vorräte je Klasse.
+ *
+ * Ohne sie startet jeder Charakter nackt: Das Inventar des Servers ist beim
+ * Anlegen leer (`inv_json = '{}'`), und die Ausrüstung im Charakterfenster war
+ * bisher reine Anzeige. Hier wird sie einmalig beim Anlegen wirklich vergeben.
+ *
+ * Die Werte bleiben bewusst bescheiden — ein gewöhnlicher Gegenstand je Platz,
+ * zwei Heiltränke, ein Manatrank —, damit der erste Gegner fordernd bleibt.
+ */
+const STARTING_KITS = {
+  warrior: { weapon: 'weapon', chest: 'chest', boots: 'boots' },
+  paladin: { weapon: 'weapon', chest: 'chest', amulet: 'amulet' },
+  mage: { weapon: 'weapon', chest: 'chest', ring: 'ring' },
+  warlock: { weapon: 'weapon', chest: 'chest', amulet: 'amulet' },
+  priest: { weapon: 'weapon', chest: 'chest', ring: 'ring' },
+  druid: { weapon: 'weapon', chest: 'chest' },
+  rogue: { weapon: 'weapon', chest: 'chest', boots: 'boots' },
+  hunter: { weapon: 'weapon', chest: 'chest', boots: 'boots' }
+};
+
+/** Baut das Startinventar für eine Klasse (Objektform wie `inv_json`). */
+function startingInventory(cls) {
+  const kit = STARTING_KITS[cls] || STARTING_KITS.warrior;
+  const equipment = {};
+  // `makeEquipment(ilvl)` erzeugt einen gültigen Gegenstand mit Kennung,
+  // Seltenheit und Werten — dieselbe Form, die auch Drops haben.
+  for (const slot of Object.values(kit)) {
+    if (equipment[slot]) continue;
+    equipment[slot] = makeEquipment(1, { slot, rarity: 'common' });
+  }
+  const bag = new Array(48).fill(null);
+  bag[0] = makeStackable('elixir_regen', 2);
+  bag[1] = makeStackable('elixir_mana', 1);
+  return { equipment, bag, bagFilter: 'all' };
+}
 
 let DatabaseSync = null;
 let sqliteError = null;
@@ -63,7 +101,12 @@ CREATE TABLE IF NOT EXISTS characters (
 CREATE TABLE IF NOT EXISTS guilds (
   id         TEXT PRIMARY KEY,
   name       TEXT UNIQUE NOT NULL,
-  leader_id  TEXT NOT NULL REFERENCES characters(id),
+  tag        TEXT NOT NULL DEFAULT 'GLD',
+  leader_id  TEXT,
+  motd       TEXT NOT NULL DEFAULT '',
+  xp         INTEGER NOT NULL DEFAULT 0,
+  gold       INTEGER NOT NULL DEFAULT 0,
+  data_json  TEXT NOT NULL DEFAULT '{}',   -- Bank, Quest, Log
   created_at INTEGER NOT NULL
 );
 
@@ -71,8 +114,32 @@ CREATE TABLE IF NOT EXISTS guild_members (
   guild_id     TEXT NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
   character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
   rank         TEXT NOT NULL DEFAULT 'member',
+  joined_at    INTEGER NOT NULL DEFAULT 0,
+  contributed  INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (guild_id, character_id)
 );
+CREATE INDEX IF NOT EXISTS idx_guild_member ON guild_members(character_id);
+
+CREATE TABLE IF NOT EXISTS auctions (
+  id            TEXT PRIMARY KEY,
+  seller_id     TEXT NOT NULL,
+  seller_name   TEXT NOT NULL,
+  item_json     TEXT NOT NULL,
+  start_price   INTEGER NOT NULL,
+  buyout_price  INTEGER,
+  last_bid      INTEGER,
+  last_bidder   TEXT,
+  last_bidder_name TEXT,
+  bid_count     INTEGER NOT NULL DEFAULT 0,
+  status        TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  ends_at       INTEGER NOT NULL,
+  ended_at      INTEGER,
+  final_price   INTEGER,
+  cut           INTEGER,
+  history_json  TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_auction_status ON auctions(status, ends_at);
 
 CREATE TABLE IF NOT EXISTS mailbox (
   id           TEXT PRIMARY KEY,
@@ -156,12 +223,45 @@ export class Store {
     const want = {
       inv_json: "TEXT NOT NULL DEFAULT '{}'",        // neues Inventar-Objekt
       mailbox_json: "TEXT NOT NULL DEFAULT '[]'",    // Überlauf-Postfach
-      loot_json: "TEXT NOT NULL DEFAULT '[]'"        // Duplikatschutz-Register
+      loot_json: "TEXT NOT NULL DEFAULT '[]'",       // Duplikatschutz-Register
+      talents_json: "TEXT NOT NULL DEFAULT '{}'",    // Talente: activeSpec + allocation
+      sockets_json: "TEXT NOT NULL DEFAULT '{}'",    // Sockel je Item
+      professions_json: "TEXT NOT NULL DEFAULT '{}'",// Berufe
+      reputation_json: "TEXT NOT NULL DEFAULT '{}'", // Ruf je Fraktion
+      collectibles_json: "TEXT NOT NULL DEFAULT '{}'",// Mounts, Pets, Titel
+      guild_id: 'TEXT',                              // Gilde
+      arena_rating: 'INTEGER NOT NULL DEFAULT 1200',
+      arena_wins: 'INTEGER NOT NULL DEFAULT 0',
+      arena_losses: 'INTEGER NOT NULL DEFAULT 0',
+      // Zyklus 6: Arena-Detailwertung, Bankfach, Erfolgsfortschritt
+      arena_streak: 'INTEGER NOT NULL DEFAULT 0',
+      arena_best: 'INTEGER NOT NULL DEFAULT 0',
+      arena_matches: 'INTEGER NOT NULL DEFAULT 0',
+      bank_json: "TEXT NOT NULL DEFAULT '{}'",
+      achievements_json: "TEXT NOT NULL DEFAULT '{}'",
+      titles_json: "TEXT NOT NULL DEFAULT '[]'"
     };
     for (const [col, def] of Object.entries(want)) {
       if (!cols.includes(col)) {
         this.db.exec(`ALTER TABLE characters ADD COLUMN ${col} ${def}`);
       }
+    }
+
+    // Gilden-Erweiterung (Zyklus 6): Tag, MOTD, XP, Kasse, Bank/Quest als JSON
+    const guildCols = this.db.prepare('PRAGMA table_info(guilds)').all().map(c => c.name);
+    const guildWant = {
+      tag: "TEXT NOT NULL DEFAULT 'GLD'",
+      motd: "TEXT NOT NULL DEFAULT ''",
+      xp: 'INTEGER NOT NULL DEFAULT 0',
+      gold: 'INTEGER NOT NULL DEFAULT 0',
+      data_json: "TEXT NOT NULL DEFAULT '{}'"
+    };
+    for (const [col, def] of Object.entries(guildWant)) {
+      if (!guildCols.includes(col)) this.db.exec(`ALTER TABLE guilds ADD COLUMN ${col} ${def}`);
+    }
+    const memberCols = this.db.prepare('PRAGMA table_info(guild_members)').all().map(c => c.name);
+    for (const [col, def] of Object.entries({ joined_at: 'INTEGER NOT NULL DEFAULT 0', contributed: 'INTEGER NOT NULL DEFAULT 0' })) {
+      if (!memberCols.includes(col)) this.db.exec(`ALTER TABLE guild_members ADD COLUMN ${col} ${def}`);
     }
 
     // Raid-Unterstützung: eine Instanz kann mehrere Bosse haben.
@@ -261,7 +361,7 @@ export class Store {
     const now = Date.now();
     this.db.prepare(`INSERT INTO characters
       (id, account_id, name, class_id, created_at, updated_at, inv_json) VALUES (?,?,?,?,?,?,?)`)
-      .run(id, accountId, clean, cls, now, now, '{}');
+      .run(id, accountId, clean, cls, now, now, JSON.stringify(startingInventory(cls)));
     this.audit('character_created', accountId, `${clean}/${cls}`);
     return this.loadCharacter(accountId, id);
   }
@@ -280,7 +380,22 @@ export class Store {
       potions: JSON.parse(row.potions_json || '{"hp":2,"mp":1}'),
       invJson: (() => { const v = safeParse(row.inv_json, null); return (v && typeof v === 'object' && v.equipment) ? v : null; })(),
       mailbox: safeParse(row.mailbox_json, []),
-      lootRegister: safeParse(row.loot_json, [])
+      lootRegister: safeParse(row.loot_json, []),
+      talents: safeParse(row.talents_json, {}),
+      sockets: safeParse(row.sockets_json, {}),
+      professions: safeParse(row.professions_json, {}),
+      reputation: safeParse(row.reputation_json, {}),
+      collectibles: safeParse(row.collectibles_json, {}),
+      guildId: row.guild_id || null,
+      arenaRating: row.arena_rating ?? 1200,
+      arenaWins: row.arena_wins ?? 0,
+      arenaLosses: row.arena_losses ?? 0,
+      arenaStreak: row.arena_streak ?? 0,
+      arenaBest: row.arena_best ?? 0,
+      arenaMatches: row.arena_matches ?? 0,
+      bank: safeParse(row.bank_json, {}),
+      achievements: safeParse(row.achievements_json, {}),
+      titles: safeParse(row.titles_json, [])
     };
   }
 
@@ -290,23 +405,49 @@ export class Store {
    * `inventory`= alte flache Liste (nur Fallback, falls kein `inv` übergeben wird)
    */
   saveCharacter(char) {
-    const invJson = char.inv
-      ? JSON.stringify(char.inv)
-      : JSON.stringify({
-          equipment: char.equip || {},
-          bag: (char.inventory || []).slice(0, 48),
-          bagFilter: 'all'
-        });
-    const legacyEquip = char.inv ? char.inv.equipment : (char.equip || {});
-    const legacyBag = char.inv ? char.inv.bag.filter(Boolean) : (char.inventory || []);
+    // Bevorzugt das neue Inventarobjekt. `invJson` ist der Name, unter dem
+    // `loadCharacter` dasselbe Objekt zurückgibt — wer einen geladenen
+    // Charakter unverändert speichert, darf sein Inventar nicht verlieren.
+    // Rangfolge der Quellen:
+    //  1. `inv`        — das neue Inventarobjekt (Server übergibt es so)
+    //  2. `equip`/`inventory` — alte Felder; sie sind maßgeblich, wenn der
+    //     Aufrufer sie mitschickt, auch wenn zusätzlich ein `invJson` aus
+    //     `loadCharacter` stammt. Sonst würde eine Änderung an `equip`
+    //     stillschweigend verpuffen.
+    //  3. `invJson`    — der geladene Stand (unverändertes Zurückschreiben)
+    let invObj = null;
+    if (char.inv && char.inv.equipment) {
+      invObj = char.inv;
+    } else if (char.equip || char.inventory) {
+      invObj = {
+        equipment: char.equip || {},
+        bag: (char.inventory || []).slice(0, 48),
+        bagFilter: char.invJson?.bagFilter || 'all'
+      };
+    } else if (char.invJson && char.invJson.equipment) {
+      invObj = char.invJson;
+    }
+    const invJson = JSON.stringify(invObj || { equipment: {}, bag: [], bagFilter: 'all' });
+    const legacyEquip = invObj.equipment;
+    const legacyBag = (invObj.bag || []).filter(Boolean);
     this.db.prepare(`UPDATE characters SET level=?, xp=?, hp=?, mp=?, gold=?, kills=?, pos_x=?, pos_z=?,
-      quests_json=?, equip_json=?, inv_json=?, potions_json=?, mailbox_json=?, loot_json=?, updated_at=?
+      quests_json=?, equip_json=?, inv_json=?, potions_json=?, mailbox_json=?, loot_json=?,
+      talents_json=?, sockets_json=?, professions_json=?, reputation_json=?, collectibles_json=?,
+      guild_id=?, arena_rating=?, arena_wins=?, arena_losses=?, arena_streak=?, arena_best=?,
+      arena_matches=?, bank_json=?, achievements_json=?, titles_json=?, updated_at=?
       WHERE id=?`)
       .run(char.level, char.xp, Math.round(char.hp), Math.round(char.mp), char.gold, char.kills,
         char.x, char.z,
         JSON.stringify(char.quests || {}), JSON.stringify(legacyEquip),
         invJson, JSON.stringify(char.potions || {}),
         JSON.stringify(char.mailbox || []), JSON.stringify(char.lootRegister || []),
+        JSON.stringify(char.talents || {}), JSON.stringify(char.sockets || {}),
+        JSON.stringify(char.professions || {}), JSON.stringify(char.reputation || {}),
+        JSON.stringify(char.collectibles || {}), char.guildId || null,
+        char.arenaRating ?? 1200, char.arenaWins ?? 0, char.arenaLosses ?? 0,
+        char.arenaStreak ?? 0, char.arenaBest ?? 0, char.arenaMatches ?? 0,
+        JSON.stringify(char.bank || {}), JSON.stringify(char.achievements || {}),
+        JSON.stringify(char.titles || []),
         Date.now(), char.id);
   }
 
@@ -319,22 +460,155 @@ export class Store {
     return true;
   }
 
-  /* ---------- Gilden (Grundgerüst, Verwaltung folgt in Phase 11) ---------- */
+  /* ---------- Postfach (offline sicher) ---------- */
+
+  /**
+   * Etwas für einen Charakter hinterlegen, der gerade nicht verbunden ist.
+   * Einträge sind JSON: { kind:'item', item } oder { kind:'gold', amount, text }.
+   */
+  pushMailbox(characterId, entry) {
+    if (!characterId) return { ok: false, reason: 'no_character' };
+    this.db.prepare('INSERT INTO mailbox (id, character_id, item_json, created_at) VALUES (?,?,?,?)')
+      .run('mb' + crypto.randomUUID().slice(0, 12), characterId, JSON.stringify(entry), Date.now());
+    return { ok: true };
+  }
+
+  /** Offene Postfach-Einträge abholen und als „zugestellt" markieren. */
+  claimMailbox(characterId) {
+    const rows = this.db.prepare('SELECT * FROM mailbox WHERE character_id = ? AND claimed_at IS NULL ORDER BY created_at ASC')
+      .all(characterId);
+    if (!rows.length) return [];
+    const now = Date.now();
+    const mark = this.db.prepare('UPDATE mailbox SET claimed_at = ? WHERE id = ?');
+    for (const r of rows) mark.run(now, r.id);
+    return rows.map(r => safeParse(r.item_json, null)).filter(Boolean);
+  }
+
+  /* ---------- Auktionen ---------- */
+
+  saveAuction(a) {
+    const existing = this.db.prepare('SELECT id FROM auctions WHERE id = ?').get(a.id);
+    const values = [
+      a.sellerId, a.sellerName, JSON.stringify(a.item), a.startPrice,
+      a.buyoutPrice ?? null, a.lastBid ?? null, a.lastBidderId ?? null,
+      a.lastBidderName ?? null, a.bidCount || 0, a.status, a.createdAt, a.endsAt,
+      a.endedAt ?? null, a.finalPrice ?? null, a.cut ?? null,
+      JSON.stringify(a.history || [])
+    ];
+    if (existing) {
+      this.db.prepare(`UPDATE auctions SET seller_id=?, seller_name=?, item_json=?, start_price=?,
+        buyout_price=?, last_bid=?, last_bidder=?, last_bidder_name=?, bid_count=?, status=?,
+        created_at=?, ends_at=?, ended_at=?, final_price=?, cut=?, history_json=? WHERE id=?`)
+        .run(...values, a.id);
+    } else {
+      this.db.prepare(`INSERT INTO auctions (seller_id, seller_name, item_json, start_price, buyout_price,
+        last_bid, last_bidder, last_bidder_name, bid_count, status, created_at, ends_at, ended_at,
+        final_price, cut, history_json, id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(...values, a.id);
+    }
+  }
+
+  /** Aktive und kürzlich beendete Auktionen laden. */
+  listAuctions({ includeEnded = false } = {}) {
+    const rows = includeEnded
+      ? this.db.prepare('SELECT * FROM auctions ORDER BY created_at DESC LIMIT 500').all()
+      : this.db.prepare("SELECT * FROM auctions WHERE status = 'active' ORDER BY ends_at ASC").all();
+    return rows.map(r => ({
+      id: r.id, sellerId: r.seller_id, sellerName: r.seller_name,
+      item: safeParse(r.item_json, null),
+      startPrice: r.start_price, buyoutPrice: r.buyout_price,
+      lastBid: r.last_bid, lastBidderId: r.last_bidder, lastBidderName: r.last_bidder_name,
+      bidCount: r.bid_count, status: r.status,
+      createdAt: r.created_at, endsAt: r.ends_at, endedAt: r.ended_at,
+      finalPrice: r.final_price, cut: r.cut,
+      history: safeParse(r.history_json, [])
+    }));
+  }
+
+  /** Bestenliste aus der Charaktertabelle (Arena). */
+  arenaLeaderboard(limit = 50) {
+    return this.db.prepare(`SELECT id AS characterId, name, class_id AS cls, level,
+      arena_rating, arena_wins, arena_losses FROM characters
+      WHERE arena_wins > 0 OR arena_losses > 0
+      ORDER BY arena_rating DESC, arena_wins DESC LIMIT ?`).all(limit);
+  }
+
+  /* ---------- Gilden ---------- */
+
+  /** Gilde speichern (vollständiger Zustand inkl. Bank/Quest/Log). */
+  saveGuild(guild) {
+    const now = Date.now();
+    const data = JSON.stringify({ bank: guild.bank || [], quest: guild.quest || null, log: guild.log || [], invites: guild.invites || [], applications: guild.applications || [] });
+    const existing = this.db.prepare('SELECT id FROM guilds WHERE id = ?').get(guild.id);
+    if (existing) {
+      this.db.prepare(`UPDATE guilds SET name=?, tag=?, leader_id=?, motd=?, xp=?, gold=?, data_json=? WHERE id=?`)
+        .run(guild.name, guild.tag, guild.leaderCharId || null, guild.motd || '', guild.xp || 0, guild.gold || 0, data, guild.id);
+    } else {
+      this.db.prepare(`INSERT INTO guilds (id, name, tag, leader_id, motd, xp, gold, data_json, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?)`)
+        .run(guild.id, guild.name, guild.tag, guild.leaderCharId || null, guild.motd || '', guild.xp || 0, guild.gold || 0, data, guild.createdAt || now);
+    }
+    // Mitglieder synchronisieren (einfachster konsistenter Weg: löschen + neu schreiben)
+    this.db.prepare('DELETE FROM guild_members WHERE guild_id = ?').run(guild.id);
+    const ins = this.db.prepare('INSERT INTO guild_members (guild_id, character_id, rank, joined_at, contributed) VALUES (?,?,?,?,?)');
+    for (const m of guild.members || []) {
+      // Ein Mitglied ohne Charakterzeile (z. B. gelöschter Charakter) darf das
+      // Speichern der Gilde nicht blockieren — dann wird es übersprungen.
+      try { ins.run(guild.id, m.charId, m.rank, m.joinedAt || 0, m.contributed || 0); }
+      catch (e) { /* Fremdschlüssel: Mitglied existiert nicht mehr */ }
+    }
+    // guild_id auf den Charakteren nachziehen
+    const ids = (guild.members || []).map(m => m.charId);
+    this.db.prepare('UPDATE characters SET guild_id = NULL WHERE guild_id = ?').run(guild.id);
+    for (const id of ids) {
+      this.db.prepare('UPDATE characters SET guild_id = ? WHERE id = ?').run(guild.id, id);
+    }
+  }
+
+  /** Alle Gilden laden (nach Serverneustart). */
+  listGuilds() {
+    return this.db.prepare('SELECT * FROM guilds ORDER BY created_at ASC').all().map(row => {
+      const data = safeParse(row.data_json, {});
+      const members = this.db.prepare(`SELECT m.character_id AS charId, c.name, m.rank, m.joined_at AS joinedAt,
+        m.contributed FROM guild_members m LEFT JOIN characters c ON c.id = m.character_id
+        WHERE m.guild_id = ?`).all(row.id);
+      return {
+        id: row.id, name: row.name, tag: row.tag, leaderCharId: row.leader_id,
+        motd: row.motd, xp: row.xp, gold: row.gold,
+        createdAt: row.created_at,
+        bank: data.bank || [], quest: data.quest || null, log: data.log || [],
+        invites: data.invites || [], applications: data.applications || [],
+        members: members.map(m => ({ charId: m.charId, name: m.name || m.charId, rank: m.rank, joinedAt: m.joinedAt, contributed: m.contributed }))
+      };
+    });
+  }
+
+  deleteGuild(id) {
+    this.db.prepare('UPDATE characters SET guild_id = NULL WHERE guild_id = ?').run(id);
+    this.db.prepare('DELETE FROM guild_members WHERE guild_id = ?').run(id);
+    this.db.prepare('DELETE FROM guilds WHERE id = ?').run(id);
+  }
+
+  guildByName(name) {
+    return this.db.prepare('SELECT id, name, tag FROM guilds WHERE lower(name) = lower(?)').get(String(name || '')) || null;
+  }
+
+  /* ---------- Altes Gilden-Grundgerüst (Kompatibilität) ---------- */
 
   createGuild(name, leaderCharacterId) {
     const clean = String(name || '').trim();
     if (clean.length < 3 || clean.length > 24) throw new Error('invalid_guild_name');
     if (this.db.prepare('SELECT id FROM guilds WHERE name = ?').get(clean)) throw new Error('guild_exists');
-    const id = 'g' + crypto.randomUUID();
-    this.db.prepare('INSERT INTO guilds (id, name, leader_id, created_at) VALUES (?,?,?,?)')
-      .run(id, clean, leaderCharacterId, Date.now());
-    this.db.prepare('INSERT INTO guild_members (guild_id, character_id, rank) VALUES (?,?,?)')
-      .run(id, leaderCharacterId, 'leader');
+    const id = 'g' + crypto.randomUUID().slice(0, 8);
+    this.db.prepare('INSERT INTO guilds (id, name, tag, leader_id, created_at) VALUES (?,?,?,?,?)')
+      .run(id, clean, 'GLD', leaderCharacterId, Date.now());
+    this.db.prepare('INSERT INTO guild_members (guild_id, character_id, rank, joined_at) VALUES (?,?,?,?)')
+      .run(id, leaderCharacterId, 'leader', Date.now());
     return { id, name: clean };
   }
 
   getGuildOf(characterId) {
-    return this.db.prepare(`SELECT g.id, g.name, m.rank FROM guild_members m
+    return this.db.prepare(`SELECT g.id, g.name, g.tag, m.rank FROM guild_members m
       JOIN guilds g ON g.id = m.guild_id WHERE m.character_id = ?`).get(characterId) || null;
   }
 

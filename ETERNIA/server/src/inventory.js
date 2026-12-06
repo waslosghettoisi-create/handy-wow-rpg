@@ -175,7 +175,7 @@ export function stackableRoom(inv, defId, stackSize) {
  * Die Regeln hier MÜSSEN identisch in Unity stehen
  * (Assets/Scripts/Combat/AttributeRules.cs) — geprüft von tools/verify-formulas.mjs.
  */
-export function aggregateAttributes(inv, classId) {
+export function aggregateAttributes(inv, classId, socketBonusAttr = null) {
   const a = { strength: 0, intelligence: 0, agility: 0, stamina: 0, damage: 0, armor: 0, crit: 0 };
   for (const item of equippedItems(inv)) {
     for (const k of ATTRIBUTE_KEYS) a[k] += item[k] || 0;
@@ -189,6 +189,10 @@ export function aggregateAttributes(inv, classId) {
       a.armor -= Math.floor((item.armor || 0) / 2);
     }
   }
+  // Sockeljuwelen (optional): additiv, nach der Ausrüstung. Ohne Juwelen exakt 0.
+  if (socketBonusAttr) {
+    for (const k of Object.keys(a)) if (typeof socketBonusAttr[k] === 'number') a[k] += socketBonusAttr[k];
+  }
   return a;
 }
 
@@ -197,7 +201,7 @@ export function aggregateAttributes(inv, classId) {
  * + Ausrüstungs-Direktwerte. Der Server berechnet das bei jedem Ausrüstungswechsel neu;
  * der Client rechnet dieselbe Formel nur für die Vorschau („+12 Schaden").
  */
-export function deriveStats({ classDef, level, inv }) {
+export function deriveStats({ classDef, level, inv, socketBonusAttr = null }) {
   const lv = level - 1;
   const base = {
     hp: classDef.baseHp + lv * 17,
@@ -207,7 +211,7 @@ export function deriveStats({ classDef, level, inv }) {
     crit: classDef.baseCrit,
     speed: classDef.baseSpeed || 1
   };
-  const a = aggregateAttributes(inv);
+  const a = aggregateAttributes(inv, classDef.id, socketBonusAttr);
   const primary = PRIMARY_ATTRIBUTE[classDef.id];
   const S = ATTRIBUTE_SCALING;
 

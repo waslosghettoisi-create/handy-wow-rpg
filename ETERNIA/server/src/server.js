@@ -16,11 +16,23 @@ import { WebSocketServer } from 'ws';
 import crypto from 'node:crypto';
 import { ZoneServer, Player } from './zone.js';
 import { CLASSES, TICK_MS, xpNeeded } from './config.js';
-import { inventoryView } from './inventory.js';
+import { inventoryView, addItem, canFit } from './inventory.js';
 import { SocialHub, ChatGuard } from './social.js';
 import { DungeonManager } from './dungeons/instances.js';
 import { DIFFICULTIES, DIFFICULTY_ORDER } from './dungeons/definitions.js';
 import { CONTENT, CONTENT_ORDER, contentListEntry, contentOf, isRaid } from './dungeons/content.js';
+import { professionView } from './professions.js';
+import { GuildManager } from './guild-manager.js';
+import { GUILD_RULES } from './guilds.js';
+import {
+  createAuction, placeBid, buyout, cancelAuction, settleAuctions, auctionsView,
+  myAuctionsView, auctionView, AUCTION_RULES, AUCTION_STATUS, suggestedPrice, minBidFor
+} from './economy.js';
+import {
+  ArenaQueue, createMatch, startMatch, finishMatch, timeoutResult, arenaView,
+  matchView, leaderboard, teamRatings, teamHealthFraction, ARENA_RULES, ARENA_FORMATS,
+  tierForRating, seasonRewardFor
+} from './arena.js';
 
 export function createGameServer({ store, port = 0, host = '0.0.0.0', saveIntervalMs = 5000, log = () => {}, httpServer = null, path: wsPath = null, onEvent = null }) {
   const wss = httpServer
@@ -39,6 +51,13 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   const social = new SocialHub();
   const chatGuard = new ChatGuard();
   const dungeons = new DungeonManager({ world: zone, store, log });
+  const guilds = new GuildManager({ store, log });
+  zone.guilds = guilds;
+  const arenaQueue = new ArenaQueue({ log });
+  const arenaMatches = new Map();      // matchId -> match
+  const playerMatches = new Map();     // charId -> matchId
+  let auctions = [];                   // aktive und beendete Auktionen im Speicher
+  const arenaTimers = new Set();       // laufende Arena-Zeitgeber (werden beim Schließen geräumt)
   // Die Zone bekommt den Manager (Map + Tick + Suche), damit canTarget() und
   // die Instanz-Simulation an einer Stelle liegen.
   zone.instances = dungeons;
@@ -82,11 +101,29 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         id: player.characterId, level: player.level, xp: player.xp, hp: player.hp, mp: player.mp,
         gold: player.gold, kills: player.kills, x: player.x, z: player.z,
         quests: player.quests, potions: player.potions,
-        inv: player.inv, mailbox: player.mailbox, lootRegister: player.lootRegister
+        inv: player.inv, mailbox: player.mailbox, lootRegister: player.lootRegister,
+        // Die alten Felder getrennt mitgeben: `saveCharacter` schreibt sie als
+        // `equip_json`/`inventory` und `loadCharacter` liest sie von dort.
+        equip: player.inv?.equipment || {},
+        inventory: (player.inv?.bag || []).filter(Boolean),
+        talents: player.talents, sockets: player.sockets, professions: player.professions,
+        reputation: player.reputation, collectibles: player.collectibles, guildId: player.guildId,
+        arenaRating: player.arenaRating, arenaWins: player.arenaWins, arenaLosses: player.arenaLosses,
+        arenaStreak: player.arenaStreak, arenaBest: player.arenaBest, arenaMatches: player.arenaMatches,
+        bank: player.bank, achievements: player.achievements, titles: player.titles
       });
       player.settleDirty = false;
     } catch (e) { log('persist_failed', e.message); }
   }
+
+  // Auktionen aus der Datenbank zurückholen (nach Neustart)
+  try { auctions = store.listAuctions({ includeEnded: true }); }
+  catch (e) { log('auction_restore_failed', e.message); }
+
+  // Gilden aus der Datenbank zurückholen (nach Neustart)
+  let restoredGuilds = 0;
+  try { restoredGuilds = guilds.restoreAll().restored; }
+  catch (e) { log('guild_restore_failed', e.message); }
 
   /* ---------- Tick-Loop (autoritative Simulation) ---------- */
   let last = Date.now();
@@ -191,6 +228,143 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     // Session wird NICHT widerrufen: Reconnect soll möglich sein.
   }
 
+  /* ---------- Arena-Hilfen ---------- */
+
+  /** Bestenliste; ohne Datenbank leere Liste (kein Absturz im Testbetrieb). */
+  function safeLeaderboard() {
+    try { return leaderboard(store.arenaLeaderboard(50)); }
+    catch { return []; }
+  }
+
+  /** Zeitgeber registrieren, damit close() ihn räumen kann (kein offener Handle). */
+  function track(fn, ms) {
+    const t = setTimeout(() => { arenaTimers.delete(t); fn(); }, ms);
+    arenaTimers.add(t);
+    return t;
+  }
+
+  /** Match starten: Spieler beider Teams verbinden und Zustand setzen. */
+  function startArenaMatch(pair) {
+    const res = createMatch({ format: pair.format, teamA: pair.teamA, teamB: pair.teamB });
+    if (!res.ok) { log('arena_match_failed', res.reason); return null; }
+    const match = res.match;
+    arenaMatches.set(match.id, match);
+    for (const side of ['A', 'B']) {
+      for (const member of match[side === 'A' ? 'teamA' : 'teamB']) {
+        playerMatches.set(member.charId, match.id);
+        const pl = findOnlineByCharId(member.charId);
+        if (!pl) continue;
+        // Kämpfer werden in eine eigene Arena-Kopie versetzt (Hauptwelt unberührt)
+        pl.instanceId = null;
+        pl.hp = pl.maxHp;
+        pl.mp = pl.stats.mp;
+        pl.inArena = true;
+        sendToPlayer(pl, { t: 'arena_start', match: matchView(match), side, preparationSeconds: ARENA_RULES.preparationSeconds });
+      }
+    }
+    // Vorbereitung endet nach 10 s, dann läuft die Rundenzeit
+    track(() => {
+      if (match.state !== 'preparation') return;
+      startMatch(match);
+      for (const cid of playerMatches.keys()) {
+        const pl = findOnlineByCharId(cid);
+        if (pl && playerMatches.get(cid) === match.id) sendToPlayer(pl, { t: 'arena_running', match: matchView(match) });
+      }
+    }, ARENA_RULES.preparationSeconds * 1000);
+    // Zeitablauf
+    track(() => {
+      if (match.state === 'finished') return;
+      const hpA = teamHealthFraction(match.teamA.map(m => findOnlineByCharId(m.charId)).filter(Boolean));
+      const hpB = teamHealthFraction(match.teamB.map(m => findOnlineByCharId(m.charId)).filter(Boolean));
+      concludeArenaMatch(match, timeoutResult(match, hpA, hpB));
+    }, (ARENA_RULES.preparationSeconds + ARENA_RULES.matchDurationSeconds) * 1000);
+    return match;
+  }
+
+  /** Match beenden: Wertung anwenden, Charaktere speichern, Ergebnis melden. */
+  function concludeArenaMatch(match, result) {
+    const res = finishMatch(match, result);
+    if (!res.ok) return;
+    const update = (change, side) => {
+      const pl = findOnlineByCharId(change.charId);
+      const won = match.winner === side;
+      const draw = match.winner === 'draw';
+      if (pl) {
+        pl.arenaRating = change.after;
+        pl.arenaMatches = (pl.arenaMatches || 0) + 1;
+        pl.arenaBest = Math.max(pl.arenaBest || 0, change.after);
+        if (draw) pl.arenaStreak = 0;
+        else if (won) { pl.arenaWins++; pl.arenaStreak = (pl.arenaStreak || 0) + 1; }
+        else { pl.arenaLosses++; pl.arenaStreak = 0; }
+        pl.inArena = false;
+        pl.settleDirty = true;
+        persistPlayer(pl);
+        sendToPlayer(pl, {
+          t: 'arena_result', match: matchView(match),
+          rating: change.after, delta: change.delta,
+          tier: change.tierName, won, draw
+        });
+      }
+      playerMatches.delete(change.charId);
+    };
+    for (const c of match.ratingChanges.A) update(c, 'A');
+    for (const c of match.ratingChanges.B) update(c, 'B');
+    track(() => arenaMatches.delete(match.id), 60000);
+  }
+
+  /** Zeitgeber für Auktionen: Abgelaufenes abwickeln und persistieren. */
+  const auctionTimer = setInterval(() => {
+    try {
+      const now = Date.now();
+      const { sold, expired } = settleAuctions(auctions, now);
+      for (const s of sold) {
+        store.saveAuction(s.auction);
+        const seller = findOnlineByCharId(s.auction.sellerId);
+        if (seller) {
+          seller.gold += s.sellerReceives;
+          seller.settleDirty = true;
+          sendToPlayer(seller, {
+            t: 'auction_sold', item: s.auction.item?.name, price: s.auction.finalPrice,
+            cut: s.auction.cut, received: s.sellerReceives
+          });
+          sendToPlayer(seller, { t: 'self', gold: seller.gold });
+        } else {
+          store.pushMailbox(s.auction.sellerId, { kind: 'gold', amount: s.sellerReceives, text: `Auktionserlös: ${s.auction.item?.name}` });
+        }
+      }
+      for (const e of expired) {
+        store.saveAuction(e.auction);
+        store.pushMailbox(e.auction.sellerId, { kind: 'item', item: e.item });
+      }
+    } catch (err) { log('auction_settle_failed', err.message); }
+  }, 30000);
+
+  /** Character-IDs aller aktuell verbundenen Spieler (für Online-Punkte in Gildenlisten). */
+  function onlineCharIds() {
+    const set = new Set();
+    for (const s of sessions.values()) if (s.player) set.add(s.player.characterId);
+    return set;
+  }
+
+  function findOnlineByName(name) {
+    const clean = String(name || '').toLowerCase();
+    for (const s of sessions.values()) if (s.player && s.player.name.toLowerCase() === clean) return s.player;
+    return null;
+  }
+
+  function findOnlineByCharId(charId) {
+    for (const s of sessions.values()) if (s.player && s.player.characterId === charId) return s.player;
+    return null;
+  }
+
+  /** Nachricht an alle verbundenen Mitglieder einer Gilde. */
+  function notifyGuild(guild, msg) {
+    for (const m of guild.members) {
+      const pl = findOnlineByCharId(m.charId);
+      if (pl) sendToPlayer(pl, msg);
+    }
+  }
+
   function notifyGroup(group, msg) {
     for (const s of sessions.values()) {
       if (s.player && group.members.has(s.player.characterId)) send(s.ws, msg);
@@ -261,11 +435,33 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
           equip: char.equip, inventory: char.inventory, potions: char.potions, quests,
           inv: (char.invJson && char.invJson.equipment) ? char.invJson : null,
           mailbox: char.mailbox, lootRegister: char.lootRegister,
+          talents: char.talents, sockets: char.sockets, professions: char.professions,
+          reputation: char.reputation, collectibles: char.collectibles,
+          guildId: char.guildId, arenaRating: char.arenaRating,
+          arenaWins: char.arenaWins, arenaLosses: char.arenaLosses,
+          arenaStreak: char.arenaStreak, arenaBest: char.arenaBest, arenaMatches: char.arenaMatches,
+          achievements: char.achievements, collectibles: char.collectibles,
+          titles: char.titles, bank: char.bank,
           x: char.x, z: char.z
         });
         meta.player = player;
         sessions.set(player.id, { ws, player, accountId: meta.account.id });
         zone.addPlayer(player);
+
+        // Offenes Postfach zustellen (Auktionserlöse, Überbote, nicht zustellbare Items)
+        const mails = store.claimMailbox(char.id) || [];
+        let mailsDelivered = 0;
+        for (const entry of mails) {
+          if (entry.kind === 'gold' && entry.amount) {
+            player.gold += entry.amount;
+            mailsDelivered++;
+          } else if (entry.kind === 'item' && entry.item) {
+            const added = addItem(player.inv, entry.item);
+            if (!added.ok) player.mailbox.push(entry.item);
+            mailsDelivered++;
+          }
+        }
+        if (mailsDelivered) player.settleDirty = true;
 
         // Offene Dungeon-Belohnungen auszahlen (Charakter war beim Abschluss offline)
         const pending = store.pendingDungeonRewards(char.id);
@@ -674,6 +870,619 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         return send(ws, { t: 'dungeon_progress', progress: store.dungeonProgress(p.characterId) });
       }
 
+      /* ================= TALENTE ================= */
+
+      case 'talent_view': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'talents', ...zone.talentView(p), cls: p.cls, activeSpec: p.talents.activeSpec });
+      }
+
+      case 'talent_learn': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.learnTalent(p, String(msg.talentId || ''));
+        if (!res.ok) return send(ws, reject('talent_learn', res));
+        return send(ws, { t: 'talents', ...res.view, cls: p.cls, learned: msg.talentId, rank: res.rank });
+      }
+
+      case 'talent_spec': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.chooseSpec(p, String(msg.specId || ''));
+        if (!res.ok) return send(ws, reject('talent_spec', res));
+        return send(ws, { t: 'talents', ...res.view, cls: p.cls, activeSpec: p.talents.activeSpec });
+      }
+
+      case 'talent_reset': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.respec(p);
+        if (!res.ok) return send(ws, reject('talent_reset', res));
+        return send(ws, { t: 'talents', ...res.view, cls: p.cls, cost: res.cost, you: zone.selfView(p) });
+      }
+
+      /* ================= SOCKEL ================= */
+
+      case 'socket_view': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'sockets', ...zone.socketView(p) });
+      }
+
+      case 'socket_insert': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.socketGem(p, {
+          uid: String(msg.uid || ''), socketIndex: Number(msg.socketIndex ?? -1), gemId: String(msg.gemId || '')
+        });
+        if (!res.ok) return send(ws, reject('socket_insert', res));
+        return send(ws, { t: 'sockets', ...res.view, you: res.you });
+      }
+
+      case 'socket_remove': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.unsocketGem(p, { uid: String(msg.uid || ''), socketIndex: Number(msg.socketIndex ?? -1) });
+        if (!res.ok) return send(ws, reject('socket_remove', res));
+        return send(ws, { t: 'sockets', ...res.view, cost: res.cost, you: res.you });
+      }
+
+      /* ================= BERUFE ================= */
+
+      case 'profession_view': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'professions', ...professionView(p) });
+      }
+
+      case 'profession_learn': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.learnProfession(p, String(msg.profession || ''));
+        if (!res.ok) return send(ws, reject('profession_learn', res));
+        return send(ws, { t: 'professions', ...res.view });
+      }
+
+      case 'gather_nodes': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'gather_nodes', nodes: zone.gatherNodeView(p) });
+      }
+
+      case 'gather': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.gather(p, String(msg.nodeId || ''));
+        if (!res.ok) return send(ws, reject('gather', res));
+        return send(ws, { t: 'professions', ...res.view, gathered: { defId: res.defId, count: res.count }, xp: res.xp });
+      }
+
+      case 'craft': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.craft(p, String(msg.recipeId || ''));
+        if (!res.ok) return send(ws, reject('craft', res));
+        return send(ws, {
+          t: 'craft_result', quality: res.quality, delivered: res.delivered,
+          xp: res.xp, you: res.you, ...res.view
+        });
+      }
+
+      /* ================= GILDEN ================= */
+
+      case 'guild_list': {
+        requirePlayer(ws);
+        return send(ws, { t: 'guild_list', guilds: guilds.search(msg.query || '') });
+      }
+
+      case 'guild_create': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = guilds.create({ name: msg.name, tag: msg.tag, leader: p });
+        if (!res.ok) return send(ws, reject('guild_create', res));
+        send(ws, { t: 'guild', guild: guilds.view(res.guild, p.characterId, onlineCharIds()), mine: true, cost: res.cost, you: zone.selfView(p) });
+        broadcast({ t: 'guild_created', name: res.guild.name, tag: res.guild.tag });
+        return;
+      }
+
+      case 'guild': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, { t: 'guild', guild: null });
+        return send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+      }
+
+      case 'guild_invite': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_invite', { reason: 'not_in_guild' }));
+        const target = findOnlineByName(msg.name);
+        if (!target) return send(ws, reject('guild_invite', { reason: 'player_offline' }));
+        const res = guilds.invite({
+          guild: g, byCharId: p.characterId,
+          targetCharId: target.characterId, targetName: target.name
+        });
+        if (!res.ok) return send(ws, reject('guild_invite', res));
+        sendToPlayer(target, {
+          t: 'guild_invite', guildId: g.id, name: g.name, tag: g.tag, from: p.name
+        });
+        return send(ws, { t: 'guild_notice', text: `${target.name} wurde eingeladen.` });
+      }
+
+      case 'guild_accept': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.get(msg.guildId) || guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_accept', { reason: 'unknown_guild' }));
+        const res = guilds.accept({ guild: g, player: p });
+        if (!res.ok) return send(ws, reject('guild_accept', res));
+        notifyGuild(g, { t: 'guild_roster_changed', name: p.name, joined: true });
+        return send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+      }
+
+      case 'guild_apply': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.get(msg.guildId);
+        if (!g) return send(ws, reject('guild_apply', { reason: 'unknown_guild' }));
+        const res = guilds.apply({ guild: g, player: p });
+        if (!res.ok) return send(ws, reject('guild_apply', res));
+        return send(ws, { t: 'guild_notice', text: `Bewerbung bei ${g.name} gesendet.` });
+      }
+
+      case 'guild_decide': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_decide', { reason: 'not_in_guild' }));
+        const res = guilds.decideApplication({
+          guild: g, byCharId: p.characterId,
+          targetCharId: String(msg.characterId || ''), accept: !!msg.accept,
+          player: findOnlineByCharId(msg.characterId)
+        });
+        if (!res.ok) return send(ws, reject('guild_decide', res));
+        return send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+      }
+
+      case 'guild_leave': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_leave', { reason: 'not_in_guild' }));
+        const res = guilds.leave({ guild: g, player: p });
+        if (!res.ok) return send(ws, reject('guild_leave', res));
+        if (!res.empty) notifyGuild(g, { t: 'guild_roster_changed', name: p.name, left: true });
+        return send(ws, { t: 'guild', guild: null });
+      }
+
+      case 'guild_kick': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_kick', { reason: 'not_in_guild' }));
+        const targetPlayer = findOnlineByCharId(msg.characterId);
+        const res = guilds.kick({
+          guild: g, byCharId: p.characterId,
+          targetCharId: String(msg.characterId || ''), targetPlayer
+        });
+        if (!res.ok) return send(ws, reject('guild_kick', res));
+        if (targetPlayer) sendToPlayer(targetPlayer, { t: 'guild', guild: null, kicked: res.kicked });
+        return send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+      }
+
+      case 'guild_rank': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_rank', { reason: 'not_in_guild' }));
+        const res = guilds.promote({
+          guild: g, byCharId: p.characterId,
+          targetCharId: String(msg.characterId || ''), rankId: String(msg.rank || '')
+        });
+        if (!res.ok) return send(ws, reject('guild_rank', res));
+        return send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+      }
+
+      case 'guild_motd': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_motd', { reason: 'not_in_guild' }));
+        const res = guilds.setMotd({ guild: g, player: p, text: msg.text });
+        if (!res.ok) return send(ws, reject('guild_motd', res));
+        notifyGuild(g, { t: 'guild_motd', text: res.motd, by: p.name });
+        return send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+      }
+
+      case 'guild_bank': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_bank', { reason: 'not_in_guild' }));
+        return send(ws, { t: 'guild_bank', ...guilds.bank(g) });
+      }
+
+      case 'guild_bank_deposit': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_bank_deposit', { reason: 'not_in_guild' }));
+        const removed = takeInventoryItem(p, msg.itemUid);
+        if (!removed.ok) return send(ws, reject('guild_bank_deposit', removed));
+        const res = guilds.depositItem({ guild: g, player: p, item: removed.item });
+        if (!res.ok) {
+          // Einlagerung fehlgeschlagen → Item zurückgeben (kein Itemverlust)
+          addItem(p.inv, removed.item);
+          return send(ws, reject('guild_bank_deposit', res));
+        }
+        p.settleDirty = true;
+        send(ws, { t: 'guild_bank', ...res.view });
+        return send(ws, { t: 'inventory', inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }) });
+      }
+
+      case 'guild_bank_withdraw': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_bank_withdraw', { reason: 'not_in_guild' }));
+        const slot = Number(msg.slot);
+        const peek = g.bank[slot];
+        if (!peek) return send(ws, reject('guild_bank_withdraw', { reason: 'empty_slot' }));
+        const added = addItem(p.inv, peek.item);
+        if (!added.ok) return send(ws, reject('guild_bank_withdraw', { reason: 'inventory_full' }));
+        const res = guilds.withdrawItem({ guild: g, player: p, slot });
+        if (!res.ok) return send(ws, reject('guild_bank_withdraw', res));
+        p.settleDirty = true;
+        send(ws, { t: 'guild_bank', ...res.view });
+        return send(ws, { t: 'inventory', inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }) });
+      }
+
+      case 'guild_gold': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_gold', { reason: 'not_in_guild' }));
+        const amount = Number(msg.amount) || 0;
+        const res = msg.action === 'withdraw'
+          ? guilds.withdrawGold({ guild: g, player: p, amount })
+          : guilds.depositGold({ guild: g, player: p, amount });
+        if (!res.ok) return send(ws, reject('guild_gold', res));
+        notifyGuild(g, { t: 'guild_gold', gold: res.gold });
+        send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+        return send(ws, { t: 'self', gold: p.gold });
+      }
+
+      case 'guild_quests': {
+        requirePlayer(ws);
+        return send(ws, { t: 'guild_quests', quests: guilds.quests() });
+      }
+
+      case 'guild_quest_start': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_quest_start', { reason: 'not_in_guild' }));
+        const res = guilds.startQuest({ guild: g, player: p, questId: String(msg.questId || '') });
+        if (!res.ok) return send(ws, reject('guild_quest_start', res));
+        notifyGuild(g, { t: 'guild_quest', quest: guilds.view(g, p.characterId).quest });
+        return send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+      }
+
+      case 'guild_quest_claim': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_quest_claim', { reason: 'not_in_guild' }));
+        const res = guilds.claimQuest({ guild: g, player: p });
+        if (!res.ok) return send(ws, reject('guild_quest_claim', res));
+        notifyGuild(g, { t: 'guild_quest_done', rewards: res.rewards, gold: res.gold });
+        return send(ws, { t: 'guild', guild: guilds.view(g, p.characterId, onlineCharIds()), mine: true });
+      }
+
+      case 'guild_disband': {
+        const p = requirePlayer(ws); if (!p) return;
+        const g = guilds.ofCharacter(p.characterId);
+        if (!g) return send(ws, reject('guild_disband', { reason: 'not_in_guild' }));
+        const members = g.members.map(m => m.charId);
+        const res = guilds.disband({ guild: g, byCharId: p.characterId });
+        if (!res.ok) return send(ws, reject('guild_disband', res));
+        for (const cid of members) {
+          const pl = findOnlineByCharId(cid);
+          if (pl) { pl.guildId = null; sendToPlayer(pl, { t: 'guild', guild: null }); }
+        }
+        return;
+      }
+
+      /* ================= ERFOLGE / BESTIARY ================= */
+
+      case 'achievements': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'achievements', ...zone.achievementView(p) });
+      }
+
+      case 'achievement_claim': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.claimAchievement(p, String(msg.achievementId || ''));
+        if (!res.ok) return send(ws, reject('achievement_claim', res));
+        return send(ws, {
+          t: 'achievements', ...res.view, claimed: msg.achievementId,
+          reward: { gold: res.gold, xp: res.xp, title: res.title }, you: res.you
+        });
+      }
+
+      case 'title_set': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.setTitle(p, msg.title ? String(msg.title) : null);
+        if (!res.ok) return send(ws, reject('title_set', res));
+        return send(ws, { t: 'profile', title: res.title, titles: p.titles || [] });
+      }
+
+      case 'bestiary': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'bestiary', ...zone.achievementView(p).bestiary });
+      }
+
+      /* ================= BANK / KONTOR ================= */
+
+      case 'bank_view': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'bank', ...zone.bankView(p) });
+      }
+
+      case 'bank_deposit': {
+        const p = requirePlayer(ws); if (!p) return;
+        const taken = takeInventoryItem(p, msg.itemUid);
+        if (!taken.ok) return send(ws, reject('bank_deposit', taken));
+        const res = zone.bankDeposit(p, taken.item);
+        if (!res.ok) {
+          addItem(p.inv, taken.item);      // kein Verlust bei Ablehnung
+          return send(ws, reject('bank_deposit', res));
+        }
+        p.settleDirty = true;
+        send(ws, { t: 'bank', ...res.view });
+        return send(ws, { t: 'inventory', inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }) });
+      }
+
+      case 'bank_withdraw': {
+        const p = requirePlayer(ws); if (!p) return;
+        const index = Number(msg.index);
+        const view = zone.bankView(p);
+        const entry = view.slots[index];
+        if (!entry) return send(ws, reject('bank_withdraw', { reason: 'empty_slot' }));
+        if (!canFit(p.inv, entry.item)) return send(ws, reject('bank_withdraw', { reason: 'inventory_full' }));
+        const res = zone.bankWithdraw(p, index);
+        if (!res.ok) return send(ws, reject('bank_withdraw', res));
+        addItem(p.inv, res.item);
+        p.settleDirty = true;
+        send(ws, { t: 'bank', ...res.view });
+        return send(ws, { t: 'inventory', inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }) });
+      }
+
+      case 'bank_gold': {
+        const p = requirePlayer(ws); if (!p) return;
+        const amount = Math.floor(Number(msg.amount) || 0);
+        const res = msg.action === 'withdraw'
+          ? zone.bankWithdrawGold(p, amount)
+          : zone.bankDepositGold(p, amount);
+        if (!res.ok) return send(ws, reject('bank_gold', res));
+        send(ws, { t: 'bank', ...res.view });
+        return send(ws, { t: 'self', gold: p.gold });
+      }
+
+      case 'bank_expand': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.bankExpand(p);
+        if (!res.ok) return send(ws, reject('bank_expand', res));
+        send(ws, { t: 'bank', ...res.view });
+        return send(ws, { t: 'self', gold: p.gold });
+      }
+
+      /* ================= AUKTIONSHAUS ================= */
+
+      case 'auction_list': {
+        requirePlayer(ws);
+        return send(ws, {
+          t: 'auctions',
+          ...auctionsView(auctions, {
+            query: msg.query, slot: msg.slot, rarity: msg.rarity,
+            maxPrice: msg.maxPrice ? Number(msg.maxPrice) : null,
+            onlyBuyout: !!msg.onlyBuyout, sort: msg.sort
+          }),
+          rules: AUCTION_RULES
+        });
+      }
+
+      case 'auction_mine': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'auctions_mine', ...myAuctionsView(auctions, p.characterId) });
+      }
+
+      case 'auction_create': {
+        const p = requirePlayer(ws); if (!p) return;
+        const mine = auctions.filter(a => a.sellerId === p.characterId && a.status === AUCTION_STATUS.ACTIVE);
+        if (mine.length >= AUCTION_RULES.slots) {
+          return send(ws, reject('auction_create', { reason: 'too_many_auctions', max: AUCTION_RULES.slots }));
+        }
+        const taken = takeInventoryItem(p, msg.itemUid);
+        if (!taken.ok) return send(ws, reject('auction_create', taken));
+
+        const res = createAuction({
+          sellerId: p.characterId, sellerName: p.name,
+          item: taken.item,
+          startPrice: Number(msg.startPrice) || 0,
+          buyoutPrice: msg.buyoutPrice === undefined || msg.buyoutPrice === null ? null : Number(msg.buyoutPrice),
+          durationHours: Number(msg.hours) || AUCTION_RULES.defaultDurationHours
+        });
+        if (!res.ok) {
+          addItem(p.inv, taken.item);
+          return send(ws, reject('auction_create', res));
+        }
+        if (p.gold < res.auction.fee) {
+          addItem(p.inv, taken.item);
+          return send(ws, reject('auction_create', { reason: 'not_enough_gold', cost: res.auction.fee, gold: p.gold }));
+        }
+        p.gold -= res.auction.fee;
+        auctions.push(res.auction);
+        store.saveAuction(res.auction);
+        p.settleDirty = true;
+        send(ws, { t: 'auctions_mine', ...myAuctionsView(auctions, p.characterId) });
+        return send(ws, { t: 'self', gold: p.gold });
+      }
+
+      case 'auction_bid': {
+        const p = requirePlayer(ws); if (!p) return;
+        const auction = auctions.find(a => a.id === msg.auctionId);
+        if (!auction) return send(ws, reject('auction_bid', { reason: 'unknown_auction' }));
+        const res = placeBid(auction, {
+          bidderId: p.characterId, bidderName: p.name,
+          amount: Number(msg.amount) || 0, gold: p.gold
+        });
+        if (!res.ok) return send(ws, reject('auction_bid', res));
+
+        p.gold -= res.charge;
+        p.settleDirty = true;
+        // Vorheriger Höchstbieter bekommt sein Gold zurück
+        if (res.previous && res.previous.id !== p.characterId) {
+          const other = findOnlineByCharId(res.previous.id);
+          if (other) {
+            other.gold += res.previous.amount;
+            other.settleDirty = true;
+            sendToPlayer(other, {
+              t: 'auction_outbid', auctionId: auction.id, item: auction.item.name,
+              amount: res.previous.amount
+            });
+            sendToPlayer(other, { t: 'self', gold: other.gold });
+          } else {
+            store.pushMailbox(res.previous.id, {
+              kind: 'gold', amount: res.previous.amount, text: 'Überboten: Rückerstattung'
+            });
+          }
+        }
+        store.saveAuction(auction);
+        send(ws, { t: 'auctions', ...auctionsView(auctions, {}), bid: { auctionId: auction.id, amount: res.auction.lastBid } });
+        return send(ws, { t: 'self', gold: p.gold });
+      }
+
+      case 'auction_buyout': {
+        const p = requirePlayer(ws); if (!p) return;
+        const auction = auctions.find(a => a.id === msg.auctionId);
+        if (!auction) return send(ws, reject('auction_buyout', { reason: 'unknown_auction' }));
+        if (!canFit(p.inv, auction.item)) {
+          return send(ws, reject('auction_buyout', { reason: 'inventory_full' }));
+        }
+        const res = buyout(auction, { buyerId: p.characterId, buyerName: p.name, gold: p.gold });
+        if (!res.ok) return send(ws, reject('auction_buyout', res));
+
+        p.gold -= res.price;
+        addItem(p.inv, res.item);
+        p.settleDirty = true;
+
+        // Verkäufer erhält den Erlös abzüglich Provision
+        const seller = findOnlineByCharId(auction.sellerId);
+        if (seller) {
+          seller.gold += res.sellerReceives;
+          seller.settleDirty = true;
+          sendToPlayer(seller, {
+            t: 'auction_sold', item: res.item.name, price: res.price,
+            cut: res.cut, received: res.sellerReceives
+          });
+          sendToPlayer(seller, { t: 'self', gold: seller.gold });
+        } else {
+          store.pushMailbox(auction.sellerId, { kind: 'gold', amount: res.sellerReceives, text: `Auktionserlös: ${res.item.name}` });
+        }
+        // Bisherigen Höchstbieter entschädigen
+        if (res.refund) {
+          const other = findOnlineByCharId(res.refund.id);
+          if (other) {
+            other.gold += res.refund.amount;
+            other.settleDirty = true;
+            sendToPlayer(other, { t: 'auction_outbid', auctionId: auction.id, item: res.item.name, amount: res.refund.amount });
+            sendToPlayer(other, { t: 'self', gold: other.gold });
+          }
+        }
+        store.saveAuction(auction);
+        send(ws, { t: 'auctions', ...auctionsView(auctions, {}), bought: { item: res.item.name, price: res.price } });
+        send(ws, { t: 'inventory', inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }) });
+        return send(ws, { t: 'self', gold: p.gold });
+      }
+
+      case 'auction_cancel': {
+        const p = requirePlayer(ws); if (!p) return;
+        const auction = auctions.find(a => a.id === msg.auctionId);
+        if (!auction) return send(ws, reject('auction_cancel', { reason: 'unknown_auction' }));
+        const res = cancelAuction(auction, { sellerId: p.characterId });
+        if (!res.ok) return send(ws, reject('auction_cancel', res));
+        const added = addItem(p.inv, res.item);
+        if (!added.ok) p.mailbox.push(res.item);
+        store.saveAuction(auction);
+        p.settleDirty = true;
+        send(ws, { t: 'auctions_mine', ...myAuctionsView(auctions, p.characterId) });
+        return send(ws, { t: 'inventory', inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }) });
+      }
+
+      case 'auction_price': {
+        requirePlayer(ws);
+        return send(ws, { t: 'auction_price', price: suggestedPrice(msg.item || null) });
+      }
+
+      /* ================= ARENA / PVP ================= */
+
+      case 'arena_view': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'arena', ...arenaView(p, {
+          leaderboard: safeLeaderboard(),
+          queue: arenaQueue.snapshot(),
+          match: arenaMatches.get(playerMatches.get(p.characterId)) || null
+        }) });
+      }
+
+      case 'arena_queue': {
+        const p = requirePlayer(ws); if (!p) return;
+        const format = String(msg.format || 'duel');
+        if (playerMatches.has(p.characterId)) {
+          return send(ws, reject('arena_queue', { reason: 'already_in_match' }));
+        }
+        // Team: gemeldete Gruppenmitglieder oder der Spieler allein
+        const group = social.getGroupOf(p.characterId);
+        let players = [{ charId: p.characterId, name: p.name, rating: p.arenaRating, level: p.level, matches: p.arenaMatches }];
+        if (format === 'arena3' && group && group.members.size === 3) {
+          players = [...group.members].map(cid => {
+            const pl = findOnlineByCharId(cid);
+            return pl ? { charId: cid, name: pl.name, rating: pl.arenaRating, level: pl.level, matches: pl.arenaMatches } : null;
+          }).filter(Boolean);
+        }
+        const res = arenaQueue.enqueue({ format, players });
+        if (!res.ok) return send(ws, reject('arena_queue', res));
+
+        // Sofort ein Match versuchen
+        const pair = arenaQueue.tryMatch(format);
+        if (pair) {
+          startArenaMatch(pair);
+        }
+        return send(ws, { t: 'arena_queue', format, position: res.position, queue: arenaQueue.snapshot() });
+      }
+
+      case 'arena_leave': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = arenaQueue.leave(p.characterId);
+        if (!res.ok) return send(ws, reject('arena_leave', res));
+        return send(ws, { t: 'arena_queue', left: true, queue: arenaQueue.snapshot() });
+      }
+
+      case 'arena_forfeit': {
+        const p = requirePlayer(ws); if (!p) return;
+        const matchId = playerMatches.get(p.characterId);
+        const match = matchId ? arenaMatches.get(matchId) : null;
+        if (!match || match.state === 'finished') return send(ws, reject('arena_forfeit', { reason: 'no_match' }));
+        const side = match.teamA.some(x => x.charId === p.characterId) ? 'B' : 'A';
+        concludeArenaMatch(match, { winner: side, reason: 'forfeit' });
+        return send(ws, { t: 'arena', ...arenaView(p, { leaderboard: safeLeaderboard(), match }) });
+      }
+
+      case 'arena_leaderboard': {
+        requirePlayer(ws);
+        return send(ws, { t: 'arena_leaderboard', entries: safeLeaderboard(), season: seasonRewardFor(ARENA_RULES.startRating).tier });
+      }
+
+      /* ================= VERTRÄGE / RUF ================= */
+
+
+      case 'contracts': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'contracts', ...zone.contractView(p) });
+      }
+
+      case 'contract_claim': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zone.claimContract(p, String(msg.contractId || ''));
+        if (!res.ok) return send(ws, reject('contract_claim', res));
+        return send(ws, {
+          t: 'contracts', ...res.view, claimed: msg.contractId,
+          reward: { gold: res.gold, xp: res.xp, rep: res.rep }, you: res.you
+        });
+      }
+
+      case 'reputation': {
+        const p = requirePlayer(ws); if (!p) return;
+        const view = zone.contractView(p);
+        return send(ws, { t: 'reputation', reputation: view.reputation });
+      }
+
       case 'friend_add': {
         const p = requirePlayer(ws); if (!p) return;
         const target = findPlayerByName(msg.name);
@@ -686,6 +1495,33 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
       default:
         return send(ws, { t: 'error', reason: 'unknown_message', got: msg.t });
     }
+  }
+
+  /**
+   * Entnimmt einen Gegenstand aus dem Inventar (Beutel oder angelegt).
+   * Identifikation über die serverseitig erzeugte `itemId` — der Client kann
+   * damit nur Items benennen, die er wirklich besitzt.
+   */
+  function takeInventoryItem(player, itemId) {
+    const id = String(itemId || '');
+    if (!id) return { ok: false, reason: 'missing_item' };
+    const inv = player.inv;
+    for (let i = 0; i < inv.bag.length; i++) {
+      const it = inv.bag[i];
+      if (it && it.itemId === id) {
+        inv.bag[i] = null;
+        return { ok: true, item: it, from: 'bag' };
+      }
+    }
+    for (const slot of Object.keys(inv.equipment)) {
+      const it = inv.equipment[slot];
+      if (it && it.itemId === id) {
+        inv.equipment[slot] = null;
+        player.recalcStats();
+        return { ok: true, item: it, from: 'equipment' };
+      }
+    }
+    return { ok: false, reason: 'item_not_found' };
   }
 
   function reject(action, res) {
@@ -729,6 +1565,9 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     async close() {
       clearInterval(tickTimer);
       clearInterval(saveTimer);
+      clearInterval(auctionTimer);
+      for (const t of arenaTimers) clearTimeout(t);
+      arenaTimers.clear();
       try { dungeons.persistAll(); } catch { /* egal */ }
       for (const s of sessions.values()) if (s.player) persistPlayer(s.player);
       for (const ws of sockets) try { ws.close(); } catch { /* egal */ }

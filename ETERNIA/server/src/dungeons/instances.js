@@ -556,6 +556,15 @@ export class DungeonInstance {
       this.world.gainXp(p, reward.xp);
       p.gold += reward.gold;
       p.settleDirty = true;
+      // Verträge und Gildenquests: Abschluss zählt (Raid getrennt von Dungeon)
+      const isRaidContent = this.def.kind === 'raid' || !!this.def.raid;
+      this.world.contractProgress(p, { type: 'dungeon', raid: isRaidContent, count: 1 });
+      if (isRaidContent) this.world.contractProgress(p, { type: 'raid', count: 1 });
+      this.world.guildProgress?.(p, { type: 'dungeon', count: 1 });
+      if (this.world.guilds) {
+        const guild = this.world.guilds.ofCharacter(p.characterId);
+        if (guild) this.world.guilds.addXp(guild, 400);
+      }
       for (let i = 0; i < reward.itemCount; i++) {
         const key = `dungeon:${this.id}:complete:${charId}:${i}`;
         const item = makeEquipment(this.def.recommendedLevel + 1, {

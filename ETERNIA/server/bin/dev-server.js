@@ -58,9 +58,29 @@ const httpServer = http.createServer((req, res) => {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     return res.end('not found');
   }
-  const ext = path.extname(full);
-  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript' };
-  res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream' });
+  const ext = path.extname(full).toLowerCase();
+  // Wichtig: .js und .mjs müssen als JavaScript ausgeliefert werden, sonst
+  // verweigert der Browser ES-Module („strict MIME type checking").
+  const types = {
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.ico': 'image/x-icon',
+    '.woff2': 'font/woff2',
+    '.txt': 'text/plain; charset=utf-8',
+    '.map': 'application/json; charset=utf-8'
+  };
+  res.writeHead(200, {
+    'Content-Type': types[ext] || 'application/octet-stream',
+    // Kein Caching im Dev-Betrieb: sonst sieht man Änderungen nicht.
+    'Cache-Control': 'no-store'
+  });
   fs.createReadStream(full).pipe(res);
 });
 
