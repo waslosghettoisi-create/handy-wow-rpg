@@ -218,6 +218,18 @@ export class Ui {
     if (panel) panel.close();
   }
 
+  /**
+   * Zeichnet ein Fenster neu. `refresh` in `main.js` erreicht nur Fenster,
+   * deren Kennung in `instances` steht — Händlerfenster laufen dort unter
+   * `vendor-<npcId>`. Ohne diese Ausnahme bliebe das Fenster nach einem Kauf
+   * auf dem alten Stand.
+   */
+  refreshByPrefix(prefix) {
+    for (const [id, panel] of this.instances) {
+      if (String(id).startsWith(prefix) && panel.open) panel.render();
+    }
+  }
+
   togglePanel(id) {
     const panel = this.get(id);
     if (!panel) return;
@@ -255,7 +267,11 @@ export class Ui {
 
   openVendor(npc) {
     if (!npc) return null;
-    const panel = this.get('vendor-' + npc.id) || this.createVendor(npc);
+    // `get()` würde für eine unbekannte Kennung `[ui] Unbekanntes Fenster`
+    // melden — Händlerfenster entstehen aber erst beim ersten Gespräch.
+    // Deshalb erst nachsehen, dann anlegen.
+    const key = 'vendor-' + npc.id;
+    const panel = this.instances.get(key) || this.createVendor(npc);
     panel.npc = npc;
     panel.setTitle(`${npc.name} — Handel`);
     if (panel.open) panel.render();

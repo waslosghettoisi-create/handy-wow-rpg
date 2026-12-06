@@ -2594,6 +2594,8 @@ class Game {
   }
 
   refresh(id) {
+    // `vendor` ist ein Panel-*Typ*; die offenen Fenster heißen `vendor-<npcId>`.
+    if (id === 'vendor') { this.ui?.refreshByPrefix?.('vendor-'); return; }
     const panel = this.ui?.instances?.get(id);
     if (!panel || !panel.open) return;
     try { panel.render(); } catch (e) { console.warn('[ui] render', id, e); }

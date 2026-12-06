@@ -795,6 +795,72 @@ async function main() {
     fail('Händler lieferte kein Sortiment');
   }
 
+  // Das Fenster selbst bedienen — nicht nur rohe Serverbefehle. Bisher lief der
+  // Test an der Oberfläche vorbei; dabei zeigte das Fenster Waren aus der
+  // Clientliste, die der Server nicht kennt, und rechnete Preise selbst aus.
+  await testVendorPanel();
+
+  async function testVendorPanel() {
+    const { NPCS } = await import('../server/public/game/data/npcs.js');
+    const npc = NPCS.haendlerin_lena;
+    if (!npc) { fail('Händlerin Lena fehlt in data/npcs.js'); return; }
+
+    game.ui.openVendor(npc);
+    const panel = game.openVendorPanel?.();
+    if (!panel) { fail('Händlerfenster ließ sich nicht öffnen'); return; }
+    await sleep(350);
+    await pumpRaf(1);
+
+    // Nur die Warenspalte zählen: die Beutelspalte steht daneben und hat
+    // ebenfalls `.vendor-row`-Zeilen.
+    const vendorSide = panel.body.querySelectorAll('.vendor-side')[0];
+    const rowsAfter = vendorSide ? vendorSide.querySelectorAll('.vendor-row').length : 0;
+    const serverStock = (game.vendorStock?.id === npc.id && game.vendorStock.stock) || [];
+    if (!serverStock.length) { fail('Fenster ohne Server-Sortiment'); return; }
+    if (rowsAfter !== serverStock.length) {
+      fail(`Fenster zeigt ${rowsAfter} Waren, der Server führt ${serverStock.length}`);
+      return;
+    }
+    // Jede gezeigte Ware muss der Server kennen — sonst endet der Kauf in
+    // „unbekannte Ware", und das passiert still.
+    const shown = serverStock.map(w => w.id);
+    const phantom = shown.filter(id => !game.vendorStock.stock.some(w => w.id === id));
+    if (phantom.length) fail(`Fenster zeigt unbekannte Waren: ${phantom.join(', ')}`);
+    else ok(`Händlerfenster: ${rowsAfter} Waren, alle aus dem Server-Sortiment`);
+
+    // Preisbindung: der gezeigte Preis muss der Serverpreis sein.
+    const bread = serverStock.find(w => w.id === 'bread');
+    if (!bread) { warn('Brot fehlt im Sortiment — Preisprüfung übersprungen'); return; }
+    const shownPrice = panel.price({ ...bread, value: 4 }); // value 4 = abweichende Clienttabelle
+    if (shownPrice !== bread.price) fail(`Fenster zeigt ${shownPrice} Gold, Server verlangt ${bread.price}`);
+    else ok(`Preisbindung: Fenster zeigt ${shownPrice} Gold (Clienttabelle hätte 4 gesagt)`);
+
+    // Klick auf „Kaufen" — der Knopf, den ein Spieler auch trifft.
+    // Nur die Warenspalte durchsuchen — im Beutel liegt nach dem ersten Kauf
+    // ebenfalls Brot, und der Beutel hat einen „Verkaufen"-Knopf.
+    const rowFor = () => (panel.body.querySelectorAll('.vendor-side')[0]?.querySelectorAll('.vendor-row') || [])
+      // Der Servername lautet „Fladenbrot" — die Clienttabelle sagt „Brot".
+      // Deshalb ohne Groß-/Kleinschreibung suchen.
+      .find(r => r.textContent.toLowerCase().includes('brot'));
+    if (!ownsServer) { ok('Kaufklick übersprungen (kein Goldzugriff auf fremdem Server)'); return; }
+
+    const goldBefore = game.player?.gold || 0;
+    panel.quantity = 2;
+    panel.render();
+    const row = rowFor();
+    const buyButton = row?.querySelectorAll('button')[0];
+    if (!buyButton) { fail('Kaufknopf nicht gefunden'); return; }
+    buyButton.click();
+    await sleep(400);
+    await pumpRaf(1);
+
+    const spent = goldBefore - (game.player?.gold || 0);
+    const expected = bread.price * 2;
+    if (spent === expected) ok(`Kaufklick: 2× Brot für ${spent} Gold (erwartet ${expected})`);
+    else fail(`Kaufklick kostete ${spent} Gold, erwartet ${expected}`);
+    game.ui.close?.(`vendor-${npc.id}`);
+  }
+
   // Gildengründung braucht Stufe 10 — ein frischer Charakter wird abgelehnt.
   // Genau das prüfen wir: Die Ablehnung muss ankommen und erklärt werden,
   // nicht im Nichts verschwinden.

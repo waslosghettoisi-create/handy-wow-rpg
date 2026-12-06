@@ -175,6 +175,13 @@ export class Panel {
     this.headEl = null;
     this._drag = null;
     this.ondata = null;
+    /**
+     * Kennung unter der das Fenster in `ui.instances` liegt, wenn sie von
+     * `this.id` abweicht — Händlerfenster heißen `vendor-<npcId>`, ihr
+     * Panel-Typ ist aber `vendor`. Ohne dieses Feld findet `refresh('vendor')`
+     * sie nicht.
+     */
+    this.instanceId = options.instanceId || null;
   }
 
   mount(parent) {

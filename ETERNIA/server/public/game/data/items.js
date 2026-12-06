@@ -259,6 +259,52 @@ export const ITEMS = {
   vermithrasHerz: { id: 'vermithrasHerz', name: 'Vermithras Herz', type: 'material', stack: 1, icon: '❤', model: 'gemBig', value: 48000, rarity: 'mythic' },
   aschenkrone: { id: 'aschenkrone', name: 'Aschenkrone', type: 'material', stack: 1, icon: '👑', model: 'helm', value: 32000, rarity: 'mythic' },
 
+  /* ------------- Handelswaren (Spiegel server/src/items.js#STACKABLES) -------------
+     Diese Ware verkaufen die Händler. Fehlte eine hier, zeigte das Fenster „◆"
+     und den nackten Servernamen; der Preis kam dann auch nicht aus der Tabelle.
+     Die `value`-Werte müssen zu `vendors.js#WARES` passen — das prüft
+     `server/tests/vendor-tests.js`. */
+  elixir_regen: {
+    id: 'elixir_regen', name: 'Elixier der Regeneration', type: 'consumable', stack: 10,
+    icon: '🧪', model: 'potionRed', value: 24, rarity: 'uncommon',
+    effect: { heal: '30 %' }, cooldown: 20,
+    desc: 'Stellt beim Trinken 30 % des maximalen Lebens wieder her.'
+  },
+  elixir_mana: {
+    id: 'elixir_mana', name: 'Elixier des Manas', type: 'consumable', stack: 10,
+    icon: '⚗', model: 'potionBlue', value: 24, rarity: 'uncommon',
+    effect: { mana: '40 %' }, cooldown: 20,
+    desc: 'Stellt beim Trinken 40 % des maximalen Manas wieder her.'
+  },
+  holy_water: {
+    id: 'holy_water', name: 'Weihwasser', type: 'consumable', stack: 10,
+    icon: '💧', model: 'flask', value: 22, rarity: 'uncommon',
+    effect: { heal: '20 %', cleanse: 'all' }, cooldown: 30,
+    desc: 'Heilt und reinigt zugleich.'
+  },
+  repair_kit: {
+    id: 'repair_kit', name: 'Reparaturset', type: 'consumable', stack: 5,
+    icon: '🧰', model: 'kit', value: 30, rarity: 'common',
+    effect: { repair: 'equipped' }, cooldown: 1,
+    desc: 'Setzt die Haltbarkeit aller angelegten Teile zurück.'
+  },
+  whetstone: {
+    id: 'whetstone', name: 'Wetzstein', type: 'consumable', stack: 10,
+    icon: '🪨', model: 'stone', value: 15, rarity: 'common',
+    effect: { repair: 'weapon' }, cooldown: 1,
+    desc: 'Schärft die Waffe. Repariert sie vollständig.'
+  },
+  wolf_pelt: {
+    id: 'wolf_pelt', name: 'Wolfspelz', type: 'material', stack: 20,
+    icon: '🐺', model: 'pelt', value: 14, rarity: 'common',
+    desc: 'Dichtes Fell eines Moorwolfs. Grundstoff für Schneiderei.'
+  },
+  bone_dust: {
+    id: 'bone_dust', name: 'Knochenstaub', type: 'material', stack: 20,
+    icon: '🦴', model: 'dust', value: 16, rarity: 'common',
+    desc: 'Zermahlene Knochen aus den Ruinen.'
+  },
+
   /* ---------------- Juwelen (Spiegel server/src/sockets.js) ---------------- */
   gem_ruby_1: { id: 'gem_ruby_1', name: 'Roher Rubin', type: 'gem', color: 'red', tier: 1, stack: 20, icon: '🔴', model: 'gem', value: 120, rarity: 'uncommon', stats: { strength: 4 } },
   gem_ruby_2: { id: 'gem_ruby_2', name: 'Reiner Rubin', type: 'gem', color: 'red', tier: 2, stack: 20, icon: '🔴', model: 'gem', value: 480, rarity: 'rare', stats: { strength: 9, stamina: 3 } },

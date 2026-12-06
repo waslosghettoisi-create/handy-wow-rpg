@@ -32,11 +32,18 @@ import { factionDiscount } from './contracts.js';
  * (anderer Name im Fenster als im Beutel), deshalb der Verweis.
  */
 export const WARES = {
+  // Der Grundpreis steht **einmal** hier, aber nicht allein: `items.js` führt
+  // denselben Wert als `value` eines Gegenstands, und der Client liest die
+  // Gegenstandsdefinition. Liefen beide auseinander, zeigte das Händlerfenster
+  // einen anderen Preis als den, der abgebucht wird (Brot stand bei 3 Gold,
+  // die Clienttabelle sagte 4). `server/tests/vendor-test.js` hält die Zahlen
+  // jetzt zusammen — bei einer Änderung hier gehört sie auch dorthin.
+  //
   // Kramladen
-  bread: { price: 3 },
-  waterskin: { price: 4 },
-  torch: { price: 6 },
-  rope: { price: 12 },
+  bread: { price: 4 },
+  waterskin: { price: 8 },
+  torch: { price: 3 },
+  rope: { price: 15 },
   elixir_regen: { price: 24 },
   elixir_mana: { price: 24 },
 
@@ -45,12 +52,12 @@ export const WARES = {
   whetstone: { price: 15 },
 
   // Kräuterladen
-  antidote: { price: 18 },
-  herb_silberblatt: { price: 9 },
+  antidote: { price: 22 },
+  herb_silberblatt: { price: 5 },
 
   // Taverne
-  ale: { price: 5 },
-  stew: { price: 10 },
+  ale: { price: 6 },
+  stew: { price: 12 },
 
   // Tempel
   holy_water: { price: 22 },

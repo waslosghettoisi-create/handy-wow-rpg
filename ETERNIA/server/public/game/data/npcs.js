@@ -148,7 +148,7 @@ export const NPCS = {
   wirt_boris: {
     id: 'wirt_boris', name: 'Wirt Boris', role: 'wirt', town: 'ashenmoor',
     x: 4, z: 30, relative: true, level: 8, faction: 'zunft', attitude: 'friendly',
-    shop: { kind: 'tavern', stock: ['ale', 'stew', 'bread', 'rest'] },
+    shop: { kind: 'tavern', stock: ['ale', 'stew', 'bread'] },
     look: ROLE_LOOKS.wirt,
     dialog: {
       greeting: 'Setz dich. Der erste Krug geht aufs Haus. Der zweite nicht.',
@@ -371,7 +371,7 @@ export const NPCS = {
   bergmann_klaus: {
     id: 'bergmann_klaus', name: 'Bergmann Klaus', role: 'bergmann', town: 'eisfeste',
     x: 14, z: 10, relative: true, level: 34, faction: 'zunft', attitude: 'friendly',
-    shop: { kind: 'general', stock: ['pickaxe', 'rope', 'torch'] },
+    shop: { kind: 'general', stock: ['rope', 'torch', 'whetstone'] },
     look: ROLE_LOOKS.bergmann,
     dialog: {
       greeting: 'Mithril? Da unten. Ja. Da unten, wo es dunkel ist.',

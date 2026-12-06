@@ -23,6 +23,10 @@ import {
   reputationOf, wareDef, allWares, wareIsKnownStackable
 } from '../src/vendors.js';
 import { emptyInventoryState, addItem, BAG_SIZE } from '../src/inventory.js';
+import { ITEMS as CLIENT_ITEMS } from '../public/game/data/items.js';
+
+/** Preis, den die Clienttabelle für Brot nennt — muss zum Server passen. */
+const ITEMS_VALUE_BREAD = CLIENT_ITEMS.bread.value;
 import { STACKABLES } from '../src/items.js';
 import { Store } from '../src/store.js';
 import { createGameServer } from '../src/server.js';
@@ -146,13 +150,17 @@ await test('Kauf bucht genau den Preis ab und legt die Ware ein', () => {
   const p = fakePlayer({ gold: 100 });
   const res = buy(p, { vendorId: 'haendlerin_lena', wareId: 'bread', amount: 3 }, api(p));
   assert.equal(res.ok, true, res.reason);
-  assert.equal(res.price, 3);
-  assert.equal(res.total, 9);
-  assert.equal(p.gold, 91);
+  const unit = WARES.bread.price;
+  assert.equal(res.price, unit);
+  assert.equal(res.total, unit * 3);
+  assert.equal(p.gold, 100 - unit * 3);
+  // Der abgebuchte Betrag und der angezeigte Grundpreis müssen derselbe sein —
+  // sonst sieht der Spieler im Fenster einen anderen Preis als auf dem Konto.
+  assert.equal(res.price, ITEMS_VALUE_BREAD, 'Serverpreis weicht von data/items.js ab');
   const bread = bagOf(p).find(i => i.defId === 'bread');
   assert.equal(bread.count, 3);
   assert.equal(p.settleDirty, true);
-  note(`3× Fladenbrot für 9 Gold, 91 Gold übrig`);
+  note(`3× Fladenbrot für ${unit * 3} Gold, ${p.gold} Gold übrig`);
 });
 
 await test('Zu wenig Gold: nichts wird abgebucht oder eingelagert', () => {
@@ -221,7 +229,10 @@ await test('Mehrfachkauf füllt vorhandene Stapel auf', () => {
   const stacks = bagOf(p).filter(i => i.defId === 'antidote');
   assert.equal(stacks.length, 1);
   assert.equal(stacks[0].count, 2);
-  assert.equal(p.gold, 500 - 36);
+  // Über den Serverpreis rechnen, nicht über eine fest eingetippte Zahl:
+  // sonst bricht der Test bei jeder Preisänderung, obwohl der Code stimmt.
+  const unit = priceFor('antidote', p, VENDORS.kraeuterfrau_ida).price;
+  assert.equal(p.gold, 500 - unit * 2);
   note('zwei Einkäufe, ein Stapel');
 });
 
@@ -256,6 +267,49 @@ await test('vendorView liefert Sortiment mit Preisen und Kaufbarkeit', () => {
   const elixir = view.stock.find(s => s.id === 'elixir_regen');
   assert.equal(elixir.affordable, false, 'Elixier darf bei 10 Gold nicht bezahlbar sein');
   note(`${view.stock.length} Zeilen, Kaufbarkeit stimmt`);
+});
+
+await test('Clienttabelle und Serverpreise dürfen nicht auseinanderlaufen', async () => {
+  // Das Händlerfenster hat den Preis früher selbst aus `data/items.js`
+  // gerechnet. Dort steht für Brot der Wert 4, der Server verlangt 3 — der
+  // Spieler sah also einen anderen Preis als den, der abgebucht wurde.
+  // Der Client zeigt jetzt den Serverpreis; dieser Test hält die Zahlen
+  // trotzdem beieinander, damit die Schätzung vor der Serverantwort stimmt.
+  const { ITEMS } = await import('../public/game/data/items.js');
+  const drift = [];
+  for (const [wareId, ware] of Object.entries(WARES)) {
+    const client = ITEMS[wareId];
+    if (!client) { drift.push(`${wareId}: fehlt in data/items.js`); continue; }
+    const clientValue = client.value ?? client.baseValue ?? null;
+    if (clientValue != null && clientValue !== ware.price) {
+      drift.push(`${wareId}: Client ${clientValue} ≠ Server ${ware.price}`);
+    }
+  }
+  assert.deepEqual(drift, [], 'Preisunterschiede: ' + drift.join(', '));
+  note(`${Object.keys(WARES).length} Warenpreise stimmen mit data/items.js überein`);
+});
+
+await test('Jede Ware des Servers kennt der Client (Anzeigename und Icon)', async () => {
+  // Fehlt eine Ware im Client, zeigt das Fenster „◆" und den nackten
+  // Servernamen — kein Fehler, aber ein sichtbarer Bruch.
+  const { ITEMS } = await import('../public/game/data/items.js');
+  const missing = Object.keys(WARES).filter(id => !ITEMS[id]);
+  assert.deepEqual(missing, [], 'ohne Client-Definition: ' + missing.join(', '));
+});
+
+await test('Sortiment in data/npcs.js nennt keine Waren, die es nicht gibt', async () => {
+  // Die Clientliste ist nur ein Platzhalter, aber sie stand im Fenster: sie
+  // nannte `ironSword`, `healingPotion`, `blessing` — Kennungen, die es in
+  // `items.js` nicht gibt. Jeder Kauf wäre an „unbekannte Ware" gescheitert.
+  const { ITEMS } = await import('../public/game/data/items.js');
+  const { NPCS } = await import('../public/game/data/npcs.js');
+  const broken = [];
+  for (const npc of Object.values(NPCS)) {
+    for (const wareId of npc.shop?.stock || []) {
+      if (!ITEMS[wareId] && !STACKABLES[wareId]) broken.push(`${npc.id}: ${wareId}`);
+    }
+  }
+  assert.deepEqual(broken, [], 'unbekannte Kennungen: ' + broken.join(', '));
 });
 
 await test('vendorView für unbekannten Händler ist leer', () => {
@@ -333,7 +387,8 @@ await test('E2E: Kauf über echte Nachricht', async () => {
   const res = await next(client, m => m.t === 'vendor_bought' || m.t === 'action_rejected');
   assert.equal(res.t, 'vendor_bought', 'Ablehnung: ' + res.reason);
   assert.equal(res.count, 2);
-  assert.equal(p.gold, 194, 'Gold muss serverseitig abgebucht sein');
+  const unit = priceFor('bread', p, VENDORS.haendlerin_lena).price;
+  assert.equal(p.gold, 200 - unit * 2, 'Gold muss serverseitig abgebucht sein');
   assert.ok(res.inventory, 'neuer Inventarstand fehlt in der Antwort');
   const bread = res.inventory.bag.filter(Boolean).find(i => i.defId === 'bread');
   assert.equal(bread.count, 2);

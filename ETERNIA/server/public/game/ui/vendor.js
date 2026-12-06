@@ -12,7 +12,14 @@ const KIND_LABEL = { smith: 'Schmied', general: 'Kramladen', herbalist: 'Kräute
 
 export class VendorPanel extends Panel {
   constructor(game, npc) {
-    super(game, { id: 'vendor', title: 'Handel', icon: '🛒', size: 'large' });
+    // Der **Panel-Typ** heißt `vendor` (davon hängt `[data-panel]` ab), in der
+    // Fensterliste liegt aber jede Instanz unter ihrer eigenen Kennung —
+    // sonst überschreibt der zweite Händler den ersten.
+    super(game, {
+      id: 'vendor',
+      instanceId: 'vendor-' + (npc?.id || 'unbekannt'),
+      title: 'Handel', icon: '🛒', size: 'large'
+    });
     this.npc = npc;
     this.quantity = 1;
     this.buyback = [];
@@ -61,45 +68,90 @@ export class VendorPanel extends Panel {
     };
   }
 
-  /** Preise mit Rufrabatt. */
+  /**
+   * Kaufpreis einer Ware — **ausschließlich** der Wert aus `vendor_view`.
+   *
+   * Vorher rechnete das Fenster den Preis selbst aus `value` in der
+   * Clienttabelle. Die Tabelle hat aber andere Zahlen als `vendors.js`
+   * (Brot: 4 statt 3), und der Rabatt wurde aus einem Feld gelesen, das der
+   * Server gar nicht schickt. Ergebnis: angezeigter Preis ≠ abgebuchter
+   * Preis. Jetzt gilt der Serverpreis; nur solange keine Antwort da ist
+   * (`atServer === false`), steht der Tabellenwert als Schätzung da.
+   */
   price(item) {
-    const base = item.value || 10;
-    const discount = (this.game.reputation?.[this.npc.faction]?.discount || 0);
-    return Math.max(1, Math.round(base * (1 - discount)));
+    if (Number.isFinite(item?.price)) return item.price;
+    return Math.max(1, item?.value || 0);
   }
 
+  /**
+   * Verkaufserlös. Der Server zahlt `sellValue × Stückzahl` eines einzelnen
+   * Beutelplatzes; hier wird derselbe Wert angezeigt, damit die Vorschau
+   * stimmt.
+   */
   sellPrice(item) {
-    return Math.max(1, Math.floor((item.value || 10) * 0.5));
+    const unit = Number.isFinite(item?.sellValue) && item.sellValue > 0
+      ? item.sellValue
+      : Math.max(1, Math.floor((item?.value || 0) / 2));
+    return unit * (item?.count || 1);
+  }
+
+  /** Steht der Preis schon fest (Serverantwort da) oder ist er geschätzt? */
+  priceIsBinding() {
+    return this.atServer;
   }
 
   buildVendorSide(compact = false) {
     const col = el('div.vendor-side');
     col.appendChild(el('h4', {}, text(compact ? 'Waren des Händlers' : 'Zu kaufen')));
-    const stock = this.npc.shop?.stock || [];
+
+    // Sortiment und Preise kommen vom Server. Die Clientliste aus
+    // `data/npcs.js` ist **kein** Sortiment: sie nennt Kennungen, die es in
+    // `items.js` nicht gibt (`ironSword`, `healingPotion`, `blessing` …).
+    // Wurde sie als Platzhalter gezeichnet, standen dort Waren mit 10 Gold
+    // Preis, die der Server nie verkauft — und jeder Klick endete in
+    // „unbekannte Ware". Deshalb: erst Serverdaten, sonst ein Hinweis.
+    // Ein `vendorStock` im Spielzustand kann zu einem **anderen** Händler
+    // gehören (man spricht nacheinander mit mehreren). Deshalb nur dessen
+    // Sortiment verwenden, dessen Kennung zu diesem Fenster passt.
+    const view = this.serverView();
+    const stock = view?.stock || [];
+    if (!view) {
+      col.appendChild(el('p.hint', {}, text('Sortiment wird geladen …')));
+      return col;
+    }
     if (!stock.length) {
       col.appendChild(el('p.hint', {}, text('Dieser Händler hat gerade nichts.')));
+      return col;
     }
-    for (const id of stock) {
-      // Sortiment und Preis kommen vom Server (`vendor_view`), sobald er
-      // geantwortet hat. Die Clientliste bleibt nur der Platzhalter, bis das
-      // Fenster die erste Antwort hat — sonst zeigt es Preise, die niemand
-      // verlangt.
-      const fromServer = (this.game.vendorStock?.stock || []).find(s => s.id === id);
-      const item = fromServer
-        ? { ...(ITEMS[id] || {}), ...fromServer, id }
-        : ITEMS[id];
-      if (!item) continue;
+
+    const amountRow = el('div.vendor-amount');
+    amountRow.appendChild(el('span.vendor-amount-label', {}, text('Menge')));
+    for (const n of [1, 5, 10]) {
+      amountRow.appendChild(btn('×' + n, () => { this.quantity = n; this.render(); },
+        this.quantity === n ? 'btn-primary' : 'btn-ghost'));
+    }
+    amountRow.appendChild(el('span.vendor-amount-value', {}, text('×' + (this.quantity || 1))));
+    col.appendChild(amountRow);
+
+    for (const ware of stock) {
+      const item = { ...(ITEMS[ware.id] || {}), ...ware, id: ware.id };
+      const price = this.price(item);
+      const amount = Math.min(this.quantity || 1, ware.stackSize || 1);
+      const affordable = (this.game.player?.gold || 0) >= price * amount;
+
       const row = el('div.vendor-row');
       row.appendChild(el('span.vendor-icon', {}, text(item.icon || '◆')));
       const body = el('div.vendor-body');
       body.appendChild(el('span.vendor-name', {
         style: { color: (RARITIES[item.rarity] || RARITIES.common).color }
       }, text(item.name)));
-      body.appendChild(el('span.vendor-sub', {}, text(item.type === 'consumable' ? 'Verbrauchsgut' : (item.slot ? 'Ausrüstung' : 'Ware'))));
+      const sub = [`${price} Gold`, `Stapel ${ware.stackSize || 1}`];
+      if (ware.discount > 0) sub.push(`−${Math.round(ware.discount * 100)} % Ruf`);
+      body.appendChild(el('span.vendor-sub', {}, text(sub.join(' · '))));
       row.appendChild(body);
-      row.appendChild(el('span.vendor-price', {}, text(fmtNumber(this.price(item)))));
-      const buyBtn = btn('Kaufen', () => this.buy(item), 'btn-primary');
-      if ((this.game.player?.gold || 0) < this.price(item)) buyBtn.disabled = true;
+      row.appendChild(el('span.vendor-price', {}, text(fmtNumber(price * amount))));
+      const buyBtn = btn(affordable ? 'Kaufen' : 'Zu teuer', () => this.buy(item), 'btn-primary');
+      if (!affordable) buyBtn.disabled = true;
       row.appendChild(buyBtn);
       attachTooltip(row, () => itemTooltip(item, { showPrice: true }));
       col.appendChild(row);
@@ -114,6 +166,8 @@ export class VendorPanel extends Panel {
     if (!inv.length) col.appendChild(el('p.hint', {}, text('Der Beutel ist leer.')));
     for (const item of inv) {
       if (item.quest) continue;
+      // Beutelgegenstände sind schon normalisiert (`normalizeItem`): `id` ist
+      // die Definition, `sellValue` der Serverwert.
       const data = { ...(ITEMS[item.id] || {}), ...item };
       const row = el('div.vendor-row');
       row.appendChild(el('span.vendor-icon', {}, text(data.icon || '◆')));
@@ -140,6 +194,13 @@ export class VendorPanel extends Panel {
     if (this.open) this.render();
   }
 
+  /** Sortiment dieses Händlers aus dem Spielzustand (oder `null`). */
+  serverView() {
+    const view = this.game.vendorStock;
+    if (!view || !this.npc || view.id !== this.npc.id) return null;
+    return view;
+  }
+
   /** `vendor_bought`: Ware liegt im Beutel, Gold ist abgebucht. */
   onBought(msg) {
     this.game.audio?.sfx('coin');
@@ -156,12 +217,15 @@ export class VendorPanel extends Panel {
   }
 
   buy(item) {
-    const cost = this.price(item);
-    if ((this.game.player?.gold || 0) < cost) {
-      toast('Nicht genug Gold.', 'warn');
+    const amount = Math.min(this.quantity || 1, item.stackSize || 1);
+    const total = this.price(item) * amount;
+    if ((this.game.player?.gold || 0) < total) {
+      toast(`Nicht genug Gold (${fmtNumber(total)} nötig).`, 'warn');
       return;
     }
-    this.game.sendAction({ type: 'buyItem', vendorId: this.npc.id, itemId: item.id, amount: this.quantity || 1 });
+    // Gold, Beutel und Sortiment ändert der Server; das Fenster zeigt danach
+    // nur noch an, was in `vendor_bought` zurückkommt.
+    this.game.sendAction({ type: 'buyItem', vendorId: this.npc.id, itemId: item.id, amount });
   }
 
   sell(item) {
