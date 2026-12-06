@@ -24,7 +24,10 @@ Jeder Schritt dieser Kette ist getestet. Was **nicht** getestet ist, steht in §
 | Sonnenwüste | 40–58 | 10 | Ashenfall, Frostmark, Glutkessel | Sandhafen |
 | Glutkessel | 58–100 | 6 | Sonnenwüste | Schmiedestadt Vulk |
 
-**60 Gegner** aus **18 Typen**, alle aus den Clientdaten abgeleitet.
+**60 Gegner** aus **18 Typen**, alle aus den Clientdaten abgeleitet — und jeder
+Typ hat eine Beutetabelle. Vorher hatten 14 von 18 keine: In Frostmark,
+Sonnenwüste und Glutkessel fiel **nie** etwas, nur in Ashenfall. Aufgefallen ist
+es erst, als ein Test alle Typen blind durchwürfelte.
 `moorherz` und `gipfelhall` sind Verlies-Ebenen und gehören ins Dungeon-System,
 nicht in die Weltliste.
 
@@ -114,6 +117,15 @@ Alle sechs fand der Prüfstand, nicht der Mensch beim Spielen:
 6. **Der Server schickte keinen Warennamen mehr** — nach dem Umbau auf
    `icon: null` fehlte im Test die Name-Prüfung; aufgefallen, weil die
    Paritätsprüfung anschlug.
+7. **14 von 18 Gegnertypen hatten keine Beutetabelle** — Frostmark,
+   Sonnenwüste und Glutkessel waren beuteleer. Jetzt hat jeder Typ eine, mit
+   zonenpassenden Materialien; Weltbosse werfen garantierte legendäre Ausrüstung.
+8. **`respawnPlayer` setzte fest auf `(2, 8)`** — den Ashenfall-Startpunkt. Wer
+   in Frostmark starb, wäre an Koordinaten einer anderen Zone aufgewacht. Jetzt
+   gilt `startPoint` der eigenen Zone.
+9. **Die Karte beschriftete Übergänge mit `target.level`** — das Feld gibt es
+   nicht, die Stufe steht in `recommendedLevel`. Ohne Stub-Test wäre jedes
+   gesperrte Ziel als „Stufe undefined" erschienen.
 
 ## 7. Grenzen der Alpha (ehrlich)
 
@@ -125,6 +137,10 @@ Alle sechs fand der Prüfstand, nicht der Mensch beim Spielen:
 - **Kein Rucksack über Zonen hinweg getestet.** Inventar, Gold und Beute sind
   zonenunabhängig gespeichert; ein Test, der Gegenstände über eine Reise
   mitnimmt, fehlt.
+- **Dropchancen sind gesetzt, nicht ausbalanciert.** Die Zahlen sind plausibel,
+  aber niemand hat gemessen, wie lange man für ein volles Set braucht.
+- **Kein Respawn-Timer.** Wer stirbt, steht sofort wieder auf — kein Warten,
+  keine Strafe außer dem Weg zurück.
 - **Gegner skalieren nicht mit der Gruppengröße** in der offenen Welt (nur in
   Instanzen).
 - **Keine Wachstumsgrenzen pro Zone.** 28 Gegner in Ashenfall, 6 im Glutkessel —
@@ -138,7 +154,8 @@ Alle sechs fand der Prüfstand, nicht der Mensch beim Spielen:
 | Prüfung | Inhalt |
 |---|---|
 | `generate-zones.mjs --check` | Zonendaten aktuell? |
-| `zone-tests.js` (19) | 5 Zonen, Startpunkt in den Grenzen, Rückwege, Erreichbarkeit, Gegnerdarstellung, NPC-Zuordnung, 8 E2E-Reisen |
+| `zone-tests.js` (22) | 5 Zonen, Startpunkt in den Grenzen, Rückwege, Erreichbarkeit, Gegnerdarstellung, NPC-Zuordnung, 8 E2E-Reisen, Respawn je Zone, Loot im Beutel, Beutetabelle für jeden Typ |
+| `map-tests.mjs` (6) | Karte zeichnet (Canvas-Stub), Übergänge beschriftet, Stufe nur bei Sperre, keine `undefined`-Texte |
 | `headless-boot.mjs` | Bewegung (3 Einheiten), Speed-Hack-Abwehr, Angriff (Schaden), Sammeln (Beruf + Material), Zonenwechsel (Sperre + Reise) |
 | `protocol-parity-tests.mjs` | `zone_changed` im Unity-Client bekannt, `ZoneLink`-Felder |
 
@@ -148,8 +165,13 @@ Der Prüfstand meldet wörtlich:
 ✓ Bewegung: 3.0 von 3.0 Einheiten gelaufen
 ✓ Speed-Hack abgelehnt (Sprung um 2.4 statt 40)
 ✓ Angriff: 34 Schaden an Moorwolf
-✓ Sammeln: 2× ore_copper an node_c1
+✓ Loot: Anhänger der Seele (angelegt), Wolfspelz (im Beutel)
+✓ Tod und Respawn: 190/190 Leben, Zone ashenfall
+✓ Sammeln: 1× ore_copper an node_c1
 ✓ Beruf gelernt: schmiedekunst
 ✓ Zonenwechsel: Dunkelgrund korrekt gesperrt (Stufe 10 nötig)
 ✓ Zonenwechsel: nach Stufenaufstieg in Dunkelgrund
 ```
+
+Damit ist die Alpha-Schleife vollständig belegt: aufwachen, laufen, kämpfen,
+Beute nehmen, sterben, wieder aufstehen, sammeln, Beruf lernen, handeln, reisen.

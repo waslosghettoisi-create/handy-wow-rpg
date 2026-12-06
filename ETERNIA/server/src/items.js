@@ -173,6 +173,81 @@ export const LOOT_TABLES = {
     forcedEquipmentRarity: 'epic',
     equipmentCount: 2,
     materials: [{ defId: 'soul_essence', chance: 1.0, min: 2, max: 3 }, { defId: 'bone_dust', chance: 1.0, min: 3, max: 5 }]
+  },
+
+  /* --- Wilde Tiere (Ashenfall, Frostmark, Sonnenwüste, Glutkessel) ---
+     Reine Materialquellen: Fell, Zähne, Knochen. Sie tragen keine Ausrüstung,
+     weil das die Berufe entwerten würde — man jagt sie für Leder und Alchemie. */
+  boar: {
+    equipmentChance: 0.0,
+    materials: [{ defId: 'wolf_pelt', chance: 0.5, min: 1, max: 2 }]
+  },
+  spider: {
+    equipmentChance: 0.0,
+    materials: [{ defId: 'bone_dust', chance: 0.4, min: 1, max: 2 }, { defId: 'antidote', chance: 0.12, min: 1, max: 1 }]
+  },
+  treant: {
+    equipmentChance: 0.0,
+    materials: [{ defId: 'herb_silberblatt', chance: 0.45, min: 1, max: 2 }]
+  },
+
+  /* --- Frostmark --- */
+  frostwolf: {
+    equipmentChance: 0.16,
+    materials: [{ defId: 'wolf_pelt', chance: 0.7, min: 1, max: 3 }, { defId: 'frostbeere', chance: 0.3, min: 1, max: 2 }]
+  },
+  eismoloch: {
+    equipmentChance: 0.35,
+    materials: [{ defId: 'bone_dust', chance: 0.5, min: 2, max: 4 }, { defId: 'frostbeere', chance: 0.5, min: 1, max: 3 }]
+  },
+  kultist: {
+    equipmentChance: 0.45,
+    materials: [{ defId: 'soul_essence', chance: 0.6, min: 1, max: 2 }, { defId: 'holy_water', chance: 0.15, min: 1, max: 1 }]
+  },
+  hexe: {
+    equipmentChance: 0.5,
+    materials: [{ defId: 'soul_essence', chance: 0.75, min: 1, max: 3 }, { defId: 'duftsalbe', chance: 0.2, min: 1, max: 2 }]
+  },
+
+  /* --- Sonnenwüste --- */
+  skorpion: {
+    equipmentChance: 0.0,
+    materials: [{ defId: 'antidote', chance: 0.5, min: 1, max: 2 }, { defId: 'bone_dust', chance: 0.4, min: 1, max: 2 }]
+  },
+  sandgeist: {
+    equipmentChance: 0.3,
+    materials: [{ defId: 'soul_essence', chance: 0.5, min: 1, max: 3 }]
+  },
+  glaswyrm: {
+    equipmentChance: 0.6,
+    materials: [{ defId: 'drachenschuppe', chance: 0.55, min: 1, max: 2 }, { defId: 'bone_dust', chance: 0.6, min: 2, max: 4 }]
+  },
+
+  /* --- Glutkessel (Endgame: bessere Chancen, mehr Material) --- */
+  lavagolem: {
+    equipmentChance: 0.5,
+    materials: [{ defId: 'drachenschuppe', chance: 0.6, min: 2, max: 3 }, { defId: 'glutfeder', chance: 0.35, min: 1, max: 2 }]
+  },
+  aschewyrm: {
+    equipmentChance: 0.75,
+    equipmentCount: 2,
+    materials: [{ defId: 'drachenschuppe', chance: 0.8, min: 2, max: 4 }, { defId: 'glutfeder', chance: 0.6, min: 1, max: 3 }]
+  },
+
+  /* --- Weltbosse ---
+     `forcedEquipmentRarity` macht die Beute vorhersagbar selten — ein Boss,
+     der nur Zufall wirft, ist kein Boss. */
+  frostgott: {
+    equipmentChance: 1.0,
+    forcedEquipmentRarity: 'legendary',
+    equipmentCount: 3,
+    materials: [{ defId: 'soul_essence', chance: 1.0, min: 3, max: 5 }, { defId: 'frostbeere', chance: 1.0, min: 3, max: 6 }]
+  },
+  sonnenkoenig: {
+    equipmentChance: 1.0,
+    forcedEquipmentRarity: 'legendary',
+    equipmentCount: 3,
+    materials: [{ defId: 'drachenschuppe', chance: 1.0, min: 2, max: 4 }, { defId: 'glutfeder', chance: 1.0, min: 2, max: 4 }]
   }
 };
 

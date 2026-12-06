@@ -28,8 +28,8 @@ Charakter — Startausrüstung und zwei Tränke liegen schon im Beutel. Die
 Entwickler-Konsole des Backends liegt unter `/konsole/`.
 
 Belegt sind Anmeldung, Charakterauswahl, Betreten der Welt, HUD, **Bewegung**
-(mit Speed-Hack-Abwehr), **Kampf**, **Sammeln** (Beruf lernen, Material
-ernten), Inventar, **Händler** (Sortiment, Kauf, Verkauf — Preis und Bestand
+(mit Speed-Hack-Abwehr), **Kampf mit Beute**, **Tod und Respawn**, **Sammeln**
+(Beruf lernen, Material ernten), Inventar, **Händler** (Sortiment, Kauf, Verkauf — Preis und Bestand
 kommen vom Server), **Reisen zwischen fünf Zonen** (Ashenfall, Dunkelgrund,
 Frostmark, Sonnenwüste, Glutkessel — mit Stufensperre, Rückwegen und
 gespeicherter Position) und **21 Fenster** (Charakter, Beutel, Talente, Sockel,
@@ -64,8 +64,10 @@ node bin/dev-server.js  # Port 8080 + Live-Konsole im Browser + /health
 22/22  Bank/Auktionen             25/25  Arena/PvP grün
 32/32  Händler/Kauf/Verkauf grün  (Preise, Rufrabatt, Beutelgrenzen, Manipulationsversuche,
                                   E2E mit Reconnect, Client↔Server-Abgleich)
-19/19  Zonen/Reisen grün          (5 Zonen, Rückwege, Erreichbarkeit, Gegner je Zone,
-                                  8 E2E-Reisen inkl. Sperre, Persistenz, Instanz-Schutz)
+22/22  Zonen/Reisen grün          (5 Zonen, Rückwege, Erreichbarkeit, Gegner je Zone,
+                                  8 E2E-Reisen inkl. Sperre, Persistenz, Instanz-Schutz,
+                                  Respawn je Zone, Loot im Beutel, Beute für jeden Typ)
+ 6/6   Karte grün                 (Canvas-Stub: Übergänge beschriftet, Stufe nur bei Sperre)
 13/13  Formel-Paritäten grün       (C# ↔ JS: XP-Kurve, Rüstung, Krit, Stats, Item-Score)
 13/13  Dungeon-/Raid-Protokoll grün (Server-Ereignisse ↔ C#-Empfänger, Feldnamen)
  7/7   Client-Logiktests grün      (C#-Attributformel 1:1 gegen den Server, 960 Stichproben)
@@ -73,7 +75,7 @@ node bin/dev-server.js  # Port 8080 + Live-Konsole im Browser + /health
        statische C#-Prüfung ok     (48 Dateien, 190 Typen — aber NICHT kompiliert)
 ```
 
-**22 Suiten, 300 Einzelprüfungen, alle grün** (`node tools/run-all-tests.mjs`).
+**24 Suiten, 304 Einzelprüfungen, alle grün** (`node tools/run-all-tests.mjs`).
 
 Alles auf einmal: `node tools/run-all-tests.mjs` im Ordner `ETERNIA/` — am Ende steht eine
 ehrliche Liste, was **nicht** ausgeführt wurde (Unity-Compile, Builds, Geräte).

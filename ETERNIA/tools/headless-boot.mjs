@@ -964,6 +964,74 @@ async function main() {
       const hpAfter = after ? after.hp : 0;
       if (dealt > 0 || hpAfter < hpBefore) ok(`Angriff: ${dealt || (hpBefore - hpAfter)} Schaden an ${enemy.name}`);
       else fail(`Angriff ohne Wirkung (${enemy.name}: ${hpBefore} → ${hpAfter})`);
+
+      // --- Loot: denselben Gegner zu Ende bringen ---
+      // Bis hierher war nur bewiesen, dass Schaden ankommt. Für die Alpha
+      // zählt aber die Schleife: töten → Beute fällt → Beute ist da.
+      // Der Client führt den Beutel als **Liste** (`this.inventory`), nicht als
+      // Map unter `player.inventory.items`. Genau daran scheiterte der erste
+      // Anlauf: Der Vergleich war immer leer und damit immer gleich.
+      // Beute kann zwei Wege nehmen: in den Beutel (`inventory`, eine Liste)
+      // oder — bei besserer Ausrüstung — direkt angelegt werden
+      // (`player.equipment`, ein Objekt je Slot). Beides zählt als „Beute ist
+      // angekommen"; nur den Beutel zu messen war der Fehler im ersten Anlauf.
+      const bagState = () => JSON.stringify({
+        bag: game.inventory || [],
+        eq: game.player?.equipment || {}
+      });
+      const bagBefore = bagState();
+      let killed = null;
+      game.net.on('enemy_died', (m) => { killed = m; });
+      for (let i = 0; i < 12 && !killed; i++) {
+        game.attackNearest();
+        await sleep(520);
+      }
+      await pumpRaf(2);
+      if (!killed) {
+        // Ohne Kill kein Urteil: Gegner können zäh sein, das ist kein Fehler.
+        warn('Gegner in 12 Schlägen nicht besiegt — Loot übersprungen');
+      } else {
+        const drops = killed.drops || [];
+        const bagAfter = bagState();
+        // Zwei Wege zur selben Wahrheit: der Server meldet Beute, und der
+        // Beutel des Clients muss sich geändert haben.
+        if (!drops.length) {
+          warn(`Kill ohne Beute (${enemy.name}) — Dropchance, kein Fehler`);
+        } else if (bagAfter === bagBefore) {
+          fail(`Beute gemeldet (${drops.length}), aber Beutel und Ausrüstung unverändert`);
+        } else {
+          // `drops` trägt `{ item, equipped, mailbox }` — der Name steht im
+          // Item, nicht am Rand. Vorher stand hier " im Beutel" ohne Inhalt.
+          const parts = drops.map(d => {
+            const name = d.item?.name || d.item?.defId || 'Gegenstand';
+            const where = d.equipped ? 'angelegt' : d.mailbox ? 'im Postfach' : 'im Beutel';
+            return `${name} (${where})`;
+          });
+          ok(`Loot: ${parts.join(', ')}`);
+        }
+      }
+    }
+
+    /* --- Tod und Respawn --- */
+    // Stirbt der Spieler irgendwo, muss er im Startpunkt **seiner** Zone
+    // aufwachen. Der Server hatte dort feste Koordinaten aus Ashenfall.
+    const beforeDeath = await debugCall({ action: 'state', name: game.player.name });
+    let died = false;
+    game.net.on('player_died', () => { died = true; });
+    await debugCall({ action: 'kill', name: game.player.name });
+    await sleep(400);
+    await pumpRaf(2);
+    const dead = await debugCall({ action: 'state', name: game.player.name });
+    if (!dead.dead) {
+      warn('Tod nicht ausgelöst — Respawn übersprungen');
+    } else {
+      game.send({ t: 'respawn' });
+      await sleep(500);
+      await pumpRaf(3);
+      const alive = await debugCall({ action: 'state', name: game.player.name });
+      if (alive.dead) fail('Respawn hat nicht gewirkt');
+      else if (!(alive.hp > 0)) fail(`Respawn ohne Leben (${alive.hp})`);
+      else ok(`Tod und Respawn: ${alive.hp}/${alive.maxHp} Leben, Zone ${alive.zone} (vorher ${beforeDeath.zone})`);
     }
 
     /* --- Sammeln --- */

@@ -1746,7 +1746,12 @@ export class ZoneServer {
     player.dead = false;
     player.hp = player.maxHp;
     player.mp = player.stats.mp;
-    player.x = 2; player.z = 8;
+    // Startpunkt der **eigenen** Zone, nicht fest (2, 8): Das war der
+    // Ashenfall-Startpunkt und hätte jeden, der in Frostmark stirbt, in eine
+    // Zone mit falschen Koordinaten gesetzt — dieselbe Klasse von Fehler wie
+    // die hartkodierten Preise.
+    const sp = this.startPoint;
+    player.x = sp.x; player.z = sp.z;
     player.buff = null;
     player.inCombat = false;
     for (const e of this.enemies.values()) if (!e.dead) e.aggro = false;

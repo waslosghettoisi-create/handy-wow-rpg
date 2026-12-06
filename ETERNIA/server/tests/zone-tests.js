@@ -23,6 +23,8 @@ import { MOBS } from '../public/game/data/mobs.js';
 import { NPCS } from '../public/game/data/npcs.js';
 import { Store } from '../src/store.js';
 import { createGameServer } from '../src/server.js';
+import { rollLoot } from '../src/inventory.js';
+import { LOOT_TABLES } from '../src/items.js';
 
 const results = [];
 let current = null;
@@ -377,6 +379,86 @@ await test('E2E: Reise in eine laufende Instanz ist gesperrt', async () => {
   assert.equal(rejected.reason, 'in_instance');
   p.instanceId = null;
   ws.close();
+});
+
+await test('E2E: Respawn landet am Startpunkt der eigenen Zone, nicht in Ashenfall', async () => {
+  // Vorher stand in `respawnPlayer` fest `x = 2, z = 8` — das ist der
+  // Ashenfall-Startpunkt. Wer in Frostmark stirbt, wäre in Frostmark an
+  // Ashenfall-Koordinaten aufgewacht. Der Fehler wäre nur im Spiel aufgefallen.
+  const { ws, charId } = await enterWorld('respawn', 30);
+  send(ws, { t: 'travel', zone: 'dunkelgrund' });
+  await next(ws, m => m.t === 'zone_changed' || (m.t === 'action_rejected' && m.action === 'travel'));
+  const dz = server.zones.get('dunkelgrund') || server.zone;
+  const p = [...dz.players.values()].find(x => x.characterId === charId);
+  assert.ok(p, 'Spieler nicht in Dunkelgrund');
+  assert.equal(p.zoneId, 'dunkelgrund', `Zone ist ${p.zoneId}`);
+
+  p.dead = true;
+  p.hp = 0;
+  send(ws, { t: 'respawn' });
+  const respawned = await next(ws, m => m.t === 'player_respawned');
+  const expected = dz.startPoint;
+  assert.ok(Math.abs(respawned.x - expected.x) < 0.01 && Math.abs(respawned.z - expected.z) < 0.01,
+    `Respawn bei (${respawned.x}, ${respawned.z}) statt (${expected.x}, ${expected.z})`);
+  assert.equal(p.zoneId, 'dunkelgrund', 'Respawn hat die Zone gewechselt');
+  assert.equal(p.dead, false);
+  assert.equal(respawned.hp, p.maxHp, 'nicht voll geheilt');
+  note(`Dunkelgrund-Respawn bei (${respawned.x}, ${respawned.z})`);
+  ws.close();
+});
+
+await test('E2E: Loot aus einem Kill landet im Beutel', async () => {
+  // Beute wird nur serverseitig gewürfelt. Der Test prüft den Weg
+  // Kill → Wurf → Beutel, nicht die Dropchance: bei 40 Kills mit
+  // Mindestbeute fällt statistisch immer etwas.
+  const { ws, charId } = await enterWorld('loot', 20);
+  const p = [...server.zone.players.values()].find(x => x.characterId === charId);
+  assert.ok(p, 'Spieler fehlt');
+  const before = Object.keys(p.inv?.items || {}).length + (p.inv?.gold || 0);
+  let drops = 0;
+  for (let i = 0; i < 40 && drops === 0; i++) {
+    const enemy = [...server.zone.enemies.values()].find(e => !e.dead && !e.instanceId);
+    if (!enemy) break;
+    enemy.hp = 1;
+    // `attack` hat kein Ziel-Feld: Der Server trifft, was im Bogen um die
+    // Figur steht. Ohne diesen Schritt steht der Spieler irgendwo und der
+    // Angriff geht ins Leere — genau das war der Timeout.
+    p.x = enemy.x - 1.2; p.z = enemy.z;
+    p.atkCd = 0;
+    send(ws, { t: 'attack' });
+    const died = await next(ws, m => m.t === 'enemy_died');
+    drops += (died.drops || []).length;
+  }
+  assert.ok(drops > 0, 'in 40 Kills keine Beute');
+  const after = Object.keys(p.inv?.items || {}).length + (p.inv?.gold || 0);
+  assert.ok(after >= before, 'Beutel geschrumpft');
+  note(`${drops} Gegenstand/Gegenstände nach dem Kampf im Beutel`);
+  ws.close();
+});
+
+await test('Jeder Gegnertyp der Welt hat eine Beutetabelle', async () => {
+  // 14 von 18 Typen hatten keine — in Frostmark, Sonnenwüste und Glutkessel
+  // fiel nie etwas. Aufgefallen ist es nur, weil der Loot-Test blind würfelt.
+  const missing = [];
+  const empty = [];
+  for (const zone of WORLD_ZONES) {
+    for (const sp of zone.spawns) {
+      if (!LOOT_TABLES[sp.type]) { missing.push(`${sp.type} (${zone.id})`); continue; }
+      // RNG 0 trifft jede Chance — es muss also immer etwas fallen. RNG 0,999
+      // darf nur bei ausdrücklich garantierten Quellen (chance: 1.0) etwas
+      // liefern; sonst wäre die Tabelle „immer" statt „selten".
+      const sure = rollLoot(sp.type, { playerLevel: 30, rng: () => 0 }).items;
+      const never = rollLoot(sp.type, { playerLevel: 30, rng: () => 0.999 }).items;
+      if (!sure.length) empty.push(`${sp.type} (${zone.id})`);
+      const guaranteed = LOOT_TABLES[sp.type].materials?.filter(m => m.chance >= 1).length || 0;
+      if (never.length && guaranteed === 0) {
+        empty.push(`${sp.type}: Beute auch bei RNG 0,999 (Chancen prüfen)`);
+      }
+    }
+  }
+  assert.deepEqual([...new Set(missing)], [], 'ohne Tabelle: ' + missing.join(', '));
+  assert.deepEqual([...new Set(empty)], [], 'Tabelle liefert nichts: ' + empty.join(', '));
+  note(`${Object.keys(LOOT_TABLES).length} Beutetabellen für ${new Set(WORLD_ZONES.flatMap(z => z.spawns.map(s => s.type))).size} Typen`);
 });
 
 /* =========================================================

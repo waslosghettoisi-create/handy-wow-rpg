@@ -97,6 +97,19 @@ const httpServer = http.createServer((req, res) => {
         return res.end(JSON.stringify({ ok: true, player: target.name, level: target.level }));
       }
       // Position setzen — für Prüfungen an einer Zonengrenze.
+      // Testhilfe: den eigenen Spieler töten, ohne 40 Gegnern zuzusehen.
+      // Nur der Debug-Endpunkt; im Spiel gibt es keinen Weg dazu.
+      if (msg.action === 'kill') {
+        if (!target) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'no_player' }));
+        }
+        const zone = gameRef?.zoneFor?.(target);
+        zone?.killPlayer?.(target);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, dead: !!target.dead }));
+      }
+
       if (msg.action === 'setPosition') {
         const x = Number(msg.x);
         const z = Number(msg.z);
