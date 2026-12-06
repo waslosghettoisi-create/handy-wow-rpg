@@ -12,6 +12,7 @@
     "test:raid": "node tests/raid-tests.js",
     "test:vendor": "node tests/vendor-tests.js",
     "test:zone": "node tests/zone-tests.js",
+    "test:commands": "node tests/command-tests.js",
     "test:all": "node ../tools/run-all-tests.mjs"
   },
   "dependencies": {

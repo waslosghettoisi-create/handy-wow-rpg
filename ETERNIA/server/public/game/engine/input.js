@@ -27,6 +27,8 @@ export const DEFAULT_BINDINGS = {
   skill3: ['Digit3'],
   skill4: ['Digit4'],
   skill5: ['Digit5'],
+  skill6: ['Digit6'],
+  skill7: ['Digit7'],
   dodge: ['KeyQ'],
   target: ['Tab'],
   targetNext: ['KeyR'],

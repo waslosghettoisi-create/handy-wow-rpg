@@ -85,6 +85,18 @@ namespace Eternia.Net
         /// </summary>
         public event Action<string, string> OnRawDungeonMessage;
 
+        public event Action<InSystem> OnSystem;
+        public event Action<InWhisper> OnWhisper;
+        public event Action<InDuelChallenge> OnDuelChallenge;
+        public event Action<InDuelStart> OnDuelStart;
+        public event Action<InDuelEnd> OnDuelEnd;
+        public event Action<InDuelDeclined> OnDuelDeclined;
+        public event Action<InDuelState> OnDuelState;
+        public event Action<InEmote> OnEmote;
+        public event Action<InOpenWindow> OnOpenWindow;
+        public event Action<InPvpHit> OnPvpHit;
+        public event Action<InLogoutPrompt> OnLogoutPrompt;
+
         /// <summary>Zonenwechsel bestätigt (Server hat die Zone bereits gesetzt).</summary>
         public event Action<InZoneChanged> OnZoneChanged;
         /// <summary>Zuletzt bekannte Zone des eigenen Charakters.</summary>
@@ -118,6 +130,21 @@ namespace Eternia.Net
             // Berufe / Sammeln
             "gather_nodes", "craft_result"
         };
+
+        /// <summary>Slash-Befehl senden (ohne führenden Schrägstrich optional).</summary>
+        public void SendCommand(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            if (!line.StartsWith("/")) line = "/" + line;
+            Send(new OutCommand { line = line });
+        }
+
+        /// <summary>Flüstern an einen Spieler.</summary>
+        public void SendWhisper(string name, string text)
+        {
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(text)) return;
+            Send(new OutWhisper { name = name, text = text });
+        }
 
         /// <summary>Reise in eine Nachbarzone beantragen. Ob sie stattfindet, entscheidet der Server.</summary>
         public void SendTravel(string zoneId)
@@ -318,6 +345,55 @@ namespace Eternia.Net
                     // Ereignis-Visuals (VFX/UI) werden in Phase 2 über einen
                     // EventBus verteilt; aktuell bewusst nur geloggt.
                     break;
+                // Zyklus 11: Befehle, Flüstern, Duelle. Die DTOs sind vollständig,
+                // die Auswertung im Unity-Client ist es noch nicht — das steht so
+                // in docs/11 und ist besser als ein leerer `default`-Zweig, der
+                // wie Unterstützung aussieht.
+                case Msg.System:
+                    var sys = JsonUtility.FromJson<InSystem>(json);
+                    OnSystem?.Invoke(sys);
+                    break;
+
+                case Msg.Whisper:
+                    OnWhisper?.Invoke(JsonUtility.FromJson<InWhisper>(json));
+                    break;
+
+                case Msg.DuelChallenge:
+                    OnDuelChallenge?.Invoke(JsonUtility.FromJson<InDuelChallenge>(json));
+                    break;
+
+                case Msg.DuelStart:
+                    OnDuelStart?.Invoke(JsonUtility.FromJson<InDuelStart>(json));
+                    break;
+
+                case Msg.DuelEnd:
+                    OnDuelEnd?.Invoke(JsonUtility.FromJson<InDuelEnd>(json));
+                    break;
+
+                case Msg.DuelDeclined:
+                    OnDuelDeclined?.Invoke(JsonUtility.FromJson<InDuelDeclined>(json));
+                    break;
+
+                case Msg.DuelState:
+                    OnDuelState?.Invoke(JsonUtility.FromJson<InDuelState>(json));
+                    break;
+
+                case Msg.Emote:
+                    OnEmote?.Invoke(JsonUtility.FromJson<InEmote>(json));
+                    break;
+
+                case Msg.OpenWindow:
+                    OnOpenWindow?.Invoke(JsonUtility.FromJson<InOpenWindow>(json));
+                    break;
+
+                case Msg.PvpHit:
+                    OnPvpHit?.Invoke(JsonUtility.FromJson<InPvpHit>(json));
+                    break;
+
+                case Msg.LogoutPrompt:
+                    OnLogoutPrompt?.Invoke(JsonUtility.FromJson<InLogoutPrompt>(json));
+                    break;
+
                 case Msg.ZoneChanged:
                     var zc = JsonUtility.FromJson<InZoneChanged>(json);
                     CurrentZone = zc?.zone;

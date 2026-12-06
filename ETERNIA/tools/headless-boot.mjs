@@ -676,7 +676,9 @@ async function main() {
   else {
     const keys = [...bar.children].map(n => n.querySelector?.('.ability-key')?.textContent ?? '');
     ok(`Fähigkeitsleiste: ${slots} Felder, Tasten ${keys.map(k => k || '·').join(' ')}`);
-    if (keys[0] !== '1' || keys[5] !== 'H' || keys[7] !== '') {
+    // Neue Belegung seit Zyklus 11: 1 Angriff, 2–4 Skills, 5 Talent,
+    // 6–7 weitere Skills, 8 Heiltrank (H), 9 Manatrank (J), 10 frei.
+    if (keys[0] !== '1' || keys[7] !== 'H' || keys[8] !== 'J' || keys[9] !== '') {
       fail(`Tastenbeschriftung falsch: ${JSON.stringify(keys)}`);
     }
   }
@@ -869,12 +871,201 @@ async function main() {
   }
 
   /* ---------------------------------------------------------------------
+     Befehle (Zyklus 11)
+     ---------------------------------------------------------------------
+     Der Prüfstand tippt die Befehle in den echten Client — über denselben
+     Weg, den ein Spieler nimmt (`sendChat`). Geprüft wird, was im Chat
+     ankommt, nicht was im Code steht. */
+  async function testCommands() {
+    const chatLines = [];
+    const origPush = game.hud.pushChat.bind(game.hud);
+    game.hud.pushChat = (m) => { chatLines.push(m); return origPush(m); };
+    const lastSystem = () => [...chatLines].reverse().find(m => String(m.channel).includes('System'));
+
+    // `/hilfe` — der Befehlsbaum steht serverseitig. Die Antwort ist
+    // **mehrzeilig** (Kopfzeile + Themen); deshalb alle neuen Zeilen lesen.
+    const b0 = chatLines.length;
+    game.sendChat('/hilfe');
+    await sleep(400);
+    const help = chatLines.slice(b0).map(m => m.text).join(' ');
+    const head = chatLines.slice(b0).find(m => /Es gibt \d+ Befehle/.test(m.text || ''));
+    if (head) ok(`Befehle: ${head.text}`);
+    else fail(`/hilfe ohne Antwort (${help || 'nichts'})`);
+    if (/Chat:/.test(help) && /Fenster:/.test(help)) ok('/hilfe gruppiert nach Themen');
+    else fail('/hilfe ohne Themenliste');
+
+    // `/wer` — Spielerliste mit Stufe und Zone.
+    const before = chatLines.length;
+    game.sendChat('/wer');
+    await sleep(350);
+    const who = chatLines.slice(before).map(m => m.text).join(' ');
+    if (new RegExp(game.player.name).test(who) || /Spieler online/.test(who)) {
+      ok('/wer listet die Spieler der Zone');
+    } else fail(`/wer ohne Spielerliste (${who || 'nichts'})`);
+
+    // Unbekannter Befehl muss eine Erklärung liefern, nicht schweigen.
+    const b2 = chatLines.length;
+    game.sendChat('/gibtsnicht');
+    await sleep(300);
+    const unknown = chatLines.slice(b2).map(m => m.text).join(' ');
+    if (/Unbekannter Befehl/.test(unknown)) ok('/gibtsnicht wird erklärt statt geschluckt');
+    else fail(`unbekannter Befehl ohne Antwort (${unknown || 'nichts'})`);
+
+    // Fensterbefehl: Server schickt `open_window`, der Client öffnet.
+    game.ui.closeAll?.();
+    game.sendChat('/beutel');
+    await sleep(500);
+    await pumpRaf(1);
+    if (game.ui.openPanels?.includes?.('inventory') || game.ui.get?.('inventory')?.root) {
+      ok('/beutel öffnet den Beutel über den Server');
+    } else warn('/beutel hat kein Fenster geöffnet');
+    game.ui.closeAll?.();
+
+    // `/zufall` — der Würfel kommt vom Server.
+    const b3 = chatLines.length;
+    game.sendChat('/zufall 1 6');
+    await sleep(300);
+    const roll = chatLines.slice(b3).map(m => m.text).join(' ');
+    if (/Zufallszahl zwischen 1 und 6/.test(roll)) ok(`/zufall: ${roll.replace('Zufallszahl zwischen 1 und 6: ', '')}`);
+    else fail(`/zufall ohne Ergebnis (${roll || 'nichts'})`);
+
+    // `/zeit` — Serveruhr, nicht Rendereruhr.
+    const b4 = chatLines.length;
+    game.sendChat('/zeit');
+    await sleep(300);
+    const time = chatLines.slice(b4).map(m => m.text).join(' ');
+    if (/Uhr ·/.test(time)) ok(`/zeit: ${time}`);
+    else fail(`/zeit ohne Antwort (${time || 'nichts'})`);
+
+    game.hud.pushChat = origPush;
+  }
+
+  /* ---------------------------------------------------------------------
+     Duell und Flüstern — mit einem zweiten echten Spieler
+     ---------------------------------------------------------------------
+     Beides braucht zwei Verbindungen. Der zweite Client ist ein roher
+     WebSocket (kein Browser): Er muss nichts rendern, nur mitspielen. */
+  async function testDuel() {
+    const other = await connectProbePlayer('Duellprobe');
+    if (!other) { warn('kein zweiter Spieler — Duell übersprungen'); return; }
+
+    const whispers = [];
+    game.net.on('whisper', (m) => whispers.push(m));
+
+    // Flüstern: Der andere schreibt, wir müssen es sehen.
+    other.send({ t: 'whisper', name: game.player.name, text: 'Sei gegrüßt' });
+    await sleep(500);
+    if (whispers.some(w => /Sei gegrüßt/.test(w.text || ''))) ok('Flüstern kommt an');
+    else fail('Flüstern kam nicht an');
+
+    // Antworten über /r — der Client tippt den Befehl, der Server antwortet.
+    game.sendChat('/r Und dir');
+    await sleep(500);
+    const back = other.received.filter(m => m.t === 'whisper' && /Und dir/.test(m.text || ''));
+    if (back.length) ok('/r antwortet dem letzten Flüsterer');
+    else fail('/r hat nicht geantwortet');
+
+    // Beide müssen in derselben Zone stehen. Der zweite Client landet je nach
+    // Andrang in einer anderen Zone — also herüberholen, nicht hoffen.
+    const sameZone = await debugCall({ action: 'moveToZoneOf', name: game.player.name, other: other.name });
+    if (!sameZone.ok) warn(`Spieler konnte nicht zusammengebracht werden (${sameZone.error})`);
+    await sleep(300);
+    await pumpRaf(1);
+
+    // Duell: fordern, annehmen, Vorbereitung abwarten.
+    game.sendChat(`/duell ${other.name}`);
+    await sleep(700);
+    const sysMsgs = [];
+    // Muss **vor** dem Senden registriert sein — sonst ist die Antwort schon
+    // durch, bevor der Zuhörer existiert.
+    game.net.on('system', (m) => sysMsgs.push(m.text));
+    const challenge = other.received.find(m => m.t === 'duel_challenge');
+    if (!challenge) {
+      // Was hat der Server geantwortet? Ohne diese Zeile rätselt man.
+      const answer = sysMsgs.slice(-3).join(' | ');
+      fail(`Duellforderung kam nicht an (Server: ${answer || 'keine Antwort'})`);
+      other.close();
+      return;
+    }
+    ok(`Duellforderung an ${other.name} zugestellt`);
+
+    other.send({ t: 'duel_accept' });
+    await sleep(500);
+    const start = other.received.find(m => m.t === 'duel_start');
+    if (start) ok(`Duell beginnt: ${start.a} gegen ${start.b}, ${start.countdown} s`);
+    else fail('duel_start blieb aus');
+
+    // Vorbereitung abwarten, dann muss Schaden zwischen Spielern ankommen.
+    await sleep(3400);
+    await debugCall({ action: 'setPosition', name: other.name, x: game.player.x ?? 2, z: (game.player.z ?? 8) + 1 });
+    await sleep(300);
+    const res = await debugCall({ action: 'duelHit', name: game.player.name, target: other.name });
+    if (res.ok && res.dealt > 0) ok(`Duellschaden: ${res.dealt} an ${other.name}`);
+    else fail(`Duellschaden blieb aus (${res.reason || res.error || '?'})`);
+
+    // Der zweite Spieler stirbt — das Duell muss enden und einen Sieger nennen.
+    await debugCall({ action: 'kill', name: other.name });
+    await sleep(600);
+    const end = whispers.length >= 0 ? other.received.find(m => m.t === 'duel_end') : null;
+    const ownEnd = game.hud.chat?.slice?.(-5)?.some?.(m => /Duell beendet/.test(m.text || ''));
+    if (end || ownEnd) ok(`Duell endet: ${end?.winner || 'Sieger im Chat'}`);
+    else warn('Duellende nicht gemeldet (Anzeige prüfen)');
+
+    other.close();
+  }
+
+  /** Alle Chatzeilen als Text (für Fehlermeldungen). */
+  function chatLinesSince(lines, from = 0) {
+    return lines.slice(from).map(m => `${m.channel}: ${m.text}`);
+  }
+
+  /** Zweiter Spieler als roher WebSocket — ohne Browser, ohne Rendering. */
+  async function connectProbePlayer(name) {
+    // `ws` liegt im Server-Paket (`server/node_modules`) — der Prüfstand läuft
+    // aus `tools/`, deshalb explizit dort laden.
+    const wsMod = await import('../server/node_modules/ws/index.js');
+    const WS = wsMod.WebSocket || wsMod.default;
+    const url = `ws://127.0.0.1:${port}/ws`;
+    const sock = new WS(url);
+    const received = [];
+    const waiters = [];
+    sock.on('message', (buf) => {
+      let msg; try { msg = JSON.parse(buf.toString()); } catch { return; }
+      received.push(msg);
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (waiters[i].test(msg)) { waiters[i].resolve(msg); waiters.splice(i, 1); }
+      }
+    });
+    const waitFor = (test, ms = 4000) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('timeout')), ms);
+      waiters.push({ test, resolve: (m) => { clearTimeout(t); resolve(m); } });
+    });
+    await new Promise((res, rej) => { sock.once('open', res); sock.once('error', rej); });
+    const user = `${name}${Math.random().toString(36).slice(2, 6)}`.slice(0, 20);
+    sock.send(JSON.stringify({ t: 'register', username: user, password: 'duellprobe12' }));
+    await waitFor(m => m.t === 'welcome');
+    sock.send(JSON.stringify({ t: 'create_character', name: `${name}${Math.random().toString(36).slice(2, 5)}`.slice(0, 12), cls: 'warrior' }));
+    const chars = await waitFor(m => m.t === 'characters');
+    const ch = chars.characters[chars.characters.length - 1];
+    sock.send(JSON.stringify({ t: 'select_character', characterId: ch.id }));
+    const entered = await waitFor(m => m.t === 'entered_world');
+    return {
+      name: entered.you?.name || ch.name,
+      send: (m) => sock.send(JSON.stringify(m)),
+      received,
+      close: () => sock.close()
+    };
+  }
+
+  /* ---------------------------------------------------------------------
      Spielabläufe: Bewegung, Angriff, Sammeln, Zonenwechsel
      ---------------------------------------------------------------------
      Bis hierher prüfte der Prüfstand Anmeldung, Fenster und Händler — aber
      nicht, ob man sich bewegen, kämpfen und sammeln kann. Das sind die
      vier Dinge, die ein Spieler in der ersten Minute tut. */
   await testGameplay();
+  await testCommands();
+  await testDuel();
 
   async function testGameplay() {
     if (!ownsServer) {

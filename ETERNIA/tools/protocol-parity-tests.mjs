@@ -130,8 +130,13 @@ test('Jede Client-Nachricht aus NetProtocol kennt der Server', () => {
   // `ping` beantwortet der Server über den Rahmen-Handler, nicht über einen case.
   // `zone_changed` ist **nur** eine Server→Client-Nachricht; dass sie als
   // Konstante in NetProtocol steht, heißt nicht, dass der Client sie sendet.
+  // `zone_changed`, `system`, `open_window` … sind **nur** Server→Client. Dass
+  // sie als Konstante in NetProtocol stehen, heißt nicht, dass der Client sie
+  // sendet — die Prüfung würde sonst jede solche Nachricht als fehlend melden.
   const exempt = new Set(['ping', 'resume', 'register', 'login', 'create_character', 'select_character',
-    'move', 'attack', 'skill', 'potion', 'chat', 'zone_changed']);
+    'move', 'attack', 'skill', 'potion', 'chat', 'zone_changed',
+    'system', 'open_window', 'emote', 'duel_start', 'duel_end', 'duel_declined',
+    'duel_challenge', 'duel_state', 'pvp_hit', 'logout_prompt']);
   const unknown = Object.entries(constants)
     .filter(([, v]) => !handled.has(v) && !exempt.has(v))
     .map(([k, v]) => `${k}→${v}`);

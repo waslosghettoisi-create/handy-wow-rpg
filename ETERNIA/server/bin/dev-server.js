@@ -97,6 +97,71 @@ const httpServer = http.createServer((req, res) => {
         return res.end(JSON.stringify({ ok: true, player: target.name, level: target.level }));
       }
       // Position setzen — für Prüfungen an einer Zonengrenze.
+      // Testhilfe: einen Befehl serverseitig ausführen und das Ergebnis roh
+      // zurückgeben. Trennt „Nachricht kommt nicht an" von „Befehl scheitert".
+      if (msg.action === 'runCmd') {
+        const out = gameRef?.runCommand?.(target, String(msg.line || '')) || { ok: false, error: 'no_runner' };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(out));
+      }
+
+      // Testhilfe: Spieler in die Zone eines anderen holen (Duell/Flüstern
+      // brauchen beide in derselben Zone).
+      if (msg.action === 'moveToZoneOf') {
+        const from = gameRef?.zoneFor?.(target);
+        let other = null;
+        for (const z of gameRef?.zones?.values?.() || []) {
+          for (const p of z.players.values()) if (p.name === msg.other) other = p;
+        }
+        if (!other) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'no_other' }));
+        }
+        if (other.zoneId !== target.zoneId) {
+          from.removePlayer(target);
+          target.zoneId = other.zoneId;
+          gameRef.zoneFor(other).addPlayer(target);
+        }
+        target.x = other.x + 1; target.z = other.z;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, zone: target.zoneId, x: target.x, z: target.z }));
+      }
+
+      // Testhilfe: Zustand der Duelle (offene Forderungen, laufende Duelle).
+      if (msg.action === 'duelState') {
+        const d = gameRef?.duels;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({
+          ok: true,
+          challenges: d ? [...d.challenges.values()] : [],
+          duels: d ? [...d.duels.values()].map(x => ({ a: x.aName, b: x.bName, state: x.state })) : []
+        }));
+      }
+
+      // Testhilfe: Spieler-auf-Spieler-Schaden auslösen, ohne Mausklick.
+      // Prüft denselben Weg wie ein Duellangriff (`attackPlayer`).
+      if (msg.action === 'duelHit') {
+        if (!target) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'no_player' }));
+        }
+        const zone = gameRef?.zoneFor?.(target);
+        let other = null;
+        for (const z of gameRef?.zones?.values?.() || []) {
+          for (const p of z.players.values()) if (p.name === msg.target) other = p;
+        }
+        if (!other) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'no_target' }));
+        }
+        // Die beiden müssen sich sehen: dieselbe Zone, nah beieinander.
+        other.x = target.x + 1; other.z = target.z;
+        target.atkCd = 0;
+        const out = zone.attackPlayer(target, other.name);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(out));
+      }
+
       // Testhilfe: den eigenen Spieler töten, ohne 40 Gegnern zuzusehen.
       // Nur der Debug-Endpunkt; im Spiel gibt es keinen Weg dazu.
       if (msg.action === 'kill') {
@@ -203,6 +268,14 @@ const game = createGameServer({
   path: '/ws',
   saveIntervalMs: 5000,
   log,
+  // QUIET unterdrückt absichtlich alle Zeilen — auch Fehler. Für den Prüfstand
+  // ist das falsch: Ein Fehler im Befehlshandler sähe wie „keine Antwort" aus.
+  // `ETERNIA_LOG=1` schaltet die Fehler wieder ein.
+  log: process.env.ETERNIA_LOG
+    ? (tag, ...rest) => console.log(`[${tag}]`, ...rest)
+    : (tag, ...rest) => {
+      if (/error|failed|rejected/.test(String(tag))) console.error(`[${tag}]`, ...rest);
+    },
   onEvent: (event) => {
     recentEvents.unshift({ at: Date.now(), ...event });
     if (recentEvents.length > MAX_EVENTS) recentEvents.pop();

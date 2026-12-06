@@ -242,7 +242,12 @@ export class Store {
       titles_json: "TEXT NOT NULL DEFAULT '[]'",
       // Zyklus 8: in welcher Zone der Charakter steht. Ohne diese Spalte
       // landete jeder nach dem Ausloggen wieder in Ashenfall.
-      zone_id: "TEXT NOT NULL DEFAULT 'ashenfall'"
+      zone_id: "TEXT NOT NULL DEFAULT 'ashenfall'",
+      // Zyklus 11: Tode und Duellbilanz (für /töten und die Anzeige).
+      deaths: 'INTEGER NOT NULL DEFAULT 0',
+      duels_won: 'INTEGER NOT NULL DEFAULT 0',
+      duels_lost: 'INTEGER NOT NULL DEFAULT 0',
+      created_at_actual: 'INTEGER'
     };
     for (const [col, def] of Object.entries(want)) {
       if (!cols.includes(col)) {
@@ -399,7 +404,11 @@ export class Store {
       bank: safeParse(row.bank_json, {}),
       achievements: safeParse(row.achievements_json, {}),
       titles: safeParse(row.titles_json, []),
-      zoneId: row.zone_id || 'ashenfall'
+      zoneId: row.zone_id || 'ashenfall',
+      deaths: row.deaths ?? 0,
+      duelsWon: row.duels_won ?? 0,
+      duelsLost: row.duels_lost ?? 0,
+      createdAt: row.created_at_actual || row.created_at || null
     };
   }
 
@@ -438,7 +447,8 @@ export class Store {
       quests_json=?, equip_json=?, inv_json=?, potions_json=?, mailbox_json=?, loot_json=?,
       talents_json=?, sockets_json=?, professions_json=?, reputation_json=?, collectibles_json=?,
       guild_id=?, arena_rating=?, arena_wins=?, arena_losses=?, arena_streak=?, arena_best=?,
-      arena_matches=?, bank_json=?, achievements_json=?, titles_json=?, zone_id=?, updated_at=?
+      arena_matches=?, bank_json=?, achievements_json=?, titles_json=?, zone_id=?,
+      deaths=?, duels_won=?, duels_lost=?, updated_at=?
       WHERE id=?`)
       .run(char.level, char.xp, Math.round(char.hp), Math.round(char.mp), char.gold, char.kills,
         char.x, char.z,
@@ -453,6 +463,7 @@ export class Store {
         JSON.stringify(char.bank || {}), JSON.stringify(char.achievements || {}),
         JSON.stringify(char.titles || []),
         char.zoneId || 'ashenfall',
+        char.deaths ?? 0, char.duelsWon ?? 0, char.duelsLost ?? 0,
         Date.now(), char.id);
   }
 

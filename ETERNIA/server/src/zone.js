@@ -63,6 +63,7 @@ export class Player {
   constructor({ accountId, characterId, name, cls, level = 1, xp = 0, hp = null, mp = null, gold = 0,
     equip = {}, inventory = [], potions = { hp: 2, mp: 1 }, quests = {}, kills = 0, x = 2, z = 8,
     inv = null, mailbox = [], lootRegister = [], talents = null, sockets = null,
+    deaths = 0, duelsWon = 0, duelsLost = 0, createdAt = null,
     achievements = null, collectibles = null, titles = null, activeTitle = null, bank = null,
     professions = null, guildId = null, reputation = null,
     arenaRating = 1200, arenaWins = 0, arenaLosses = 0,
@@ -121,6 +122,13 @@ export class Player {
     this.potions = potions;
     this.quests = quests;
     this.kills = kills;
+    // Tode zählen (für /töten und den Erfolg „heldenhaft"). Vorher gab es den
+    // Zähler nur in den Erfolgen, nicht am Spieler — /töten konnte nicht lügen,
+    // weil es den Befehl nicht gab.
+    this.deaths = deaths || 0;
+    this.duelsWon = duelsWon || 0;
+    this.duelsLost = duelsLost || 0;
+    this.createdAt = createdAt || Date.now();
     this.x = x; this.z = z; this.facing = 0;
     this.stats = deriveStats({ classDef: CLASSES[cls], level, inv: this.inv });
     // Alt-Felder (Prototyp-API) auf das neue Inventar abbilden
@@ -128,7 +136,9 @@ export class Player {
     this.inventory = this.inv.bag.filter(Boolean);
     this.hp = hp === null ? this.stats.hp : Math.min(hp, this.stats.hp);
     this.mp = mp === null ? this.stats.mp : Math.min(mp, this.stats.mp);
-    this.cooldowns = [0, 0, 0];
+    // Sechs Klassenslots (0–5). Slot 3 ist im Kampf die Talentfähigkeit —
+    // die Zuordnung passiert in `useSkill`, nicht hier.
+    this.cooldowns = [0, 0, 0, 0, 0, 0];
     this.castLock = 0;
     this.atkCd = 0;
     this.buff = null;
@@ -487,11 +497,53 @@ export class ZoneServer {
     return (player.talentActives || [])[0] || null;
   }
 
+  /**
+   * Grundangriff auf einen **Spieler** (Duell / PvP-Zone).
+   *
+   * Warum das nicht in `basicAttack` steckt: Dort wird gegen Gegner in einem
+   * Bogen getroffen, mit Gegner-Reichweite und Gegner-Rüstung. Spieler haben
+   * eine eigene Rüstungsrechnung, Eigenschutz und Duellregeln. Zwei Wege sind
+   * hier richtig — sie teilen sich nur `hurtPlayer`.
+   */
+  attackPlayer(source, targetName) {
+    const target = [...this.players.values()].find(p => p.name === targetName && p !== source);
+    if (!target) return { ok: false, reason: 'player_not_found' };
+    if (!this.canAttackPlayer(source, target)) return { ok: false, reason: 'no_pvp' };
+    if (source.atkCd > 0) return { ok: false, reason: 'cooldown' };
+    const dist = Math.hypot(target.x - source.x, target.z - source.z);
+    const range = (CLASSES[source.cls]?.attackRange || ATTACK_RANGE) + 0.6;
+    if (dist > range) return { ok: false, reason: 'out_of_range', distance: Math.round(dist * 10) / 10 };
+    source.facing = Math.atan2(target.x - source.x, target.z - source.z);
+    source.atkCd = 0.42 / (source.stats.speed || 1);
+    const res = this.hurtPlayerByPlayer(source, target, source.stats.dmg);
+    if (!res.ok) return res;
+    return { ok: true, ...res, target: target.name, range };
+  }
+
+  /**
+   * Fähigkeitsplatz → Fähigkeit.
+   *
+   * Die Belegung ist Absicht und steht nur hier:
+   *   0–2  Grundfähigkeiten der Klasse (jede Klasse hat sie)
+   *   3    Talentfähigkeit (aus dem Talentbaum, oft noch nicht freigeschaltet)
+   *   4–5  weitere Klassenfähigkeiten (Leiste über `data/skills.js`)
+   * Vorher endete die Leiste bei 3 Plätzen — mit zwei Fähigkeiten je Klasse
+   * wäre das Spiel nach zehn Minuten ausgeschöpft gewesen.
+   */
+  skillAt(player, slot) {
+    const cls = CLASSES[player.cls];
+    if (!cls) return null;
+    if (!Number.isInteger(slot) || slot < 0 || slot > 5) return null;
+    if (slot <= 2) return cls.skills[slot] || null;
+    if (slot === 3) return null;                     // Talent, siehe useTalentSkill
+    return cls.skills[slot - 1] || null;              // 4 → skills[3], 5 → skills[4]
+  }
+
   useSkill(player, slot) {
     const cls = CLASSES[player.cls];
     // Slot 3 = Talentfähigkeit (nur wenn ein aktives Talent geskillt ist)
     if (slot === 3) return this.useTalentSkill(player);
-    const baseSkill = cls.skills[slot];
+    const baseSkill = this.skillAt(player, slot);
     if (!baseSkill) return { ok: false, reason: 'unknown_skill' };
     const skill = {
       ...baseSkill,
@@ -721,6 +773,169 @@ export class ZoneServer {
             result.effects.push(this.damageEnemy(player, e, dmgBase * 0.5, { slow: 5, stun: 0.6 }));
           }
         }
+        break;
+      }
+
+      /* ---------- Zyklus 11: zweite und dritte Fähigkeit jeder Klasse ----------
+         Diese sechs Slots (Leiste 2–6) waren vorher leer: Der Server kannte nur
+         drei Fähigkeiten je Klasse. Die Effekte sind bewusst schlicht und
+         benutzen dieselben Bausteine wie die alten — kein zweiter Schadensweg. */
+
+      /* Krieger */
+      case 'charge': {
+        const target = this.nearestEnemy(player, 18);
+        if (target) {
+          const fromX = player.x, fromZ = player.z;
+          const dx = target.x - player.x, dz = target.z - player.z;
+          const d = Math.max(1, Math.hypot(dx, dz)) - 1.2;
+          player.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, player.x + (dx / d) * 0 + dx * (d / Math.hypot(dx, dz))));
+          player.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, player.z + dz * (d / Math.hypot(dx, dz))));
+          result.dash = { fromX, fromZ, toX: player.x, toZ: player.z };
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 0.8, { stun: 1.2 }));
+        }
+        break;
+      }
+      case 'rend': {
+        const target = this.nearestEnemy(player, 3.6);
+        if (target) {
+          target.burn = Math.max(target.burn, 8);
+          target.burnDps = Math.max(target.burnDps, Math.round(dmgBase * 0.35));
+          result.effects.push({ enemyId: target.id, dmg: 0, crit: false, hp: Math.round(Math.max(0, target.hp)), dot: 8 });
+        }
+        break;
+      }
+      case 'slam': {
+        for (const e of near(3.4)) result.effects.push(this.damageEnemy(player, e, dmgBase * 1.35));
+        break;
+      }
+
+      /* Paladin */
+      case 'hammerofwrath': {
+        const target = this.nearestEnemy(player, 20);
+        if (target) result.effects.push(this.damageEnemy(player, target, dmgBase * 2.2));
+        break;
+      }
+      case 'divineshield': {
+        player.talentBuff = { ...(player.talentBuff || {}), reduction: 0.5, time: 6 };
+        break;
+      }
+      case 'flashoflight': {
+        this.healPlayer(player, player.maxHp * 0.12, { skillId: skill.id });
+        break;
+      }
+
+      /* Magier */
+      case 'frostbolt': {
+        const target = this.nearestEnemy(player, 16);
+        if (target) result.effects.push(this.damageEnemy(player, target, dmgBase * 1.7, { slow: 3 }));
+        break;
+      }
+      case 'arcaneintellect': {
+        player.buff = { id: 'arcaneintellect', time: 20, mpMult: 1.25 };
+        this.healPlayer(player, player.stats.mp * 0.2);
+        break;
+      }
+      case 'pyroblast': {
+        const target = this.nearestEnemy(player, 18);
+        if (target) result.effects.push(this.damageEnemy(player, target, dmgBase * 3.6, { burn: 1 }));
+        break;
+      }
+
+      /* Hexenmeister */
+      case 'fear': {
+        for (const e of near(6)) { e.fear = 3; e.aggro = false; }
+        break;
+      }
+      case 'immolate': {
+        const target = this.nearestEnemy(player, 12);
+        if (target) {
+          target.burn = Math.max(target.burn, 6);
+          target.burnDps = Math.max(target.burnDps, Math.round(dmgBase * 0.5));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 0.4));
+        }
+        break;
+      }
+      case 'soulharvest': {
+        this.healPlayer(player, player.maxHp * 0.18, { skillId: skill.id });
+        for (const e of near(5)) e.aggro = true;
+        break;
+      }
+
+      /* Priester */
+      case 'shield': {
+        player.absorb = { amount: Math.round(player.maxHp * 0.25), time: 10 };
+        break;
+      }
+      case 'dispel': {
+        player.silenced = false;
+        player.debuff = null;
+        player.burnClear = true;
+        break;
+      }
+      case 'holyfire': {
+        const target = this.nearestEnemy(player, 14);
+        if (target) {
+          target.burn = Math.max(target.burn, 5);
+          target.burnDps = Math.max(target.burnDps, Math.round(dmgBase * 0.4));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 1.2));
+        }
+        break;
+      }
+
+      /* Druide */
+      case 'wrath': {
+        const target = this.nearestEnemy(player, 15);
+        if (target) result.effects.push(this.damageEnemy(player, target, dmgBase * 1.6));
+        break;
+      }
+      case 'shred': {
+        const target = this.nearestEnemy(player, 3.4);
+        if (target) {
+          target.burn = Math.max(target.burn, 6);
+          target.burnDps = Math.max(target.burnDps, Math.round(dmgBase * 0.3));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 1.3));
+        }
+        break;
+      }
+      case 'regrowth': {
+        this.healPlayer(player, player.maxHp * 0.1, { skillId: skill.id });
+        player.regen = { amount: Math.round(player.maxHp * 0.02), time: 8 };
+        break;
+      }
+
+      /* Schurke */
+      case 'sinisterstrike': {
+        const target = this.nearestEnemy(player, 3.4);
+        if (target) result.effects.push(this.damageEnemy(player, target, dmgBase * 1.1));
+        break;
+      }
+      case 'evasion': {
+        player.talentBuff = { ...(player.talentBuff || {}), reduction: 0.35, time: 6 };
+        break;
+      }
+      case 'eviscerate': {
+        const target = this.nearestEnemy(player, 3.4);
+        if (target) result.effects.push(this.damageEnemy(player, target, dmgBase * 2.4));
+        break;
+      }
+
+      /* Jäger */
+      case 'serpentsting': {
+        const target = this.nearestEnemy(player, 16);
+        if (target) {
+          target.burn = Math.max(target.burn, 8);
+          target.burnDps = Math.max(target.burnDps, Math.round(dmgBase * 0.32));
+          result.effects.push(this.damageEnemy(player, target, dmgBase * 0.6));
+        }
+        break;
+      }
+      case 'aspectcheetah': {
+        player.buff = { id: 'aspectcheetah', time: 12, speedMult: 1.3 };
+        break;
+      }
+      case 'killcommand': {
+        const target = this.nearestEnemy(player, 14);
+        if (target) result.effects.push(this.damageEnemy(player, target, dmgBase * 2.0));
         break;
       }
 
@@ -1725,10 +1940,80 @@ export class ZoneServer {
     return dmg;
   }
 
+  /**
+   * Schaden von Spieler zu Spieler (Duell, PvP-Zone, Arenainstanz).
+   *
+   * Regeln, die hier stehen und nirgends sonst:
+   *   - Nur wenn `pvpAllowed(a, b)` es erlaubt: Duell, PvP-Zone oder Arena.
+   *   - Schaden läuft durch `hurtPlayer` — Rüstung, Schilde und Talente gelten
+   *     also genauso wie gegen Gegner. Kein zweiter Rechenweg.
+   *   - Duellschaden ist gedämpft (`DUEL_RULES.damageScale`), damit ein Duell
+   *     nicht in zwei Schlägen vorbei ist.
+   *   - Der Schaden wird dem Angreifer zugeschrieben (Ruhm, Verträge).
+   */
+  hurtPlayerByPlayer(source, target, rawDamage) {
+    if (!source || !target || source === target) return { ok: false, reason: 'bad_target' };
+    if (source.dead || target.dead) return { ok: false, reason: 'dead' };
+    if (source.zoneId !== target.zoneId) return { ok: false, reason: 'same_zone' };
+
+    const duelScale = this.duels ? this.duels.damageScaleFor(source.characterId, target.characterId) : null;
+    const pvpZone = !!this.zoneDef?.pvp;
+    const inArena = !!source.instanceId && source.instanceId === target.instanceId && this.instances
+      && this.instances.get?.(source.instanceId)?.isArena?.();
+    if (duelScale == null && !pvpZone && !inArena) return { ok: false, reason: 'no_pvp' };
+
+    const scale = duelScale != null ? duelScale : 1;
+    const dealt = this.hurtPlayer(target, Math.max(1, Math.round(rawDamage * scale)));
+    target.lastPvpSource = source.characterId;
+    if (dealt > 0) {
+      this.emit({ t: 'pvp_hit', from: source.id, fromName: source.name, to: target.id, toName: target.name, dmg: dealt });
+      // Kein `contractProgress('damage')`: Das Vertragssystem kennt nur Kills,
+      // Instanzen, Sammeln, Handwerk und Heilung. Ein Typ, den niemand zählt,
+      // sieht wie Fortschritt aus und ist keiner.
+    }
+    if (target.dead && this.duels) {
+      // `killPlayer` hat das Duell schon beendet; hier nur den Zähler.
+      const duel = this.duels.duelOf(source.characterId);
+      if (duel && duel.state === 'done' && duel.winner === source.characterId) source.duelsWon = (source.duelsWon || 0) + 1;
+    }
+    return { ok: true, dealt, killed: target.dead };
+  }
+
+  /** Darf A auf B schlagen? Für Anzeige und Prüfungen an einer Stelle. */
+  canAttackPlayer(source, target) {
+    if (!source || !target || source === target) return false;
+    if (source.dead || target.dead) return false;
+    if (this.duels && this.duels.duelOf(source.characterId)) {
+      const d = this.duels.damageScaleFor(source.characterId, target.characterId);
+      return d != null;
+    }
+    return !!this.zoneDef?.pvp;
+  }
+
+  /** Duellende an beide Beteiligten melden (ein Format, eine Stelle). */
+  emitDuelEnd(res) {
+    const msg = {
+      t: 'duel_end',
+      winner: res.winnerName || null,
+      loser: res.loserName || null,
+      reason: res.reason
+    };
+    for (const p of this.players.values()) {
+      if (p.characterId === res.duel.a || p.characterId === res.duel.b) this.emitTo(p, msg);
+    }
+  }
+
   killPlayer(player) {
     if (player.dead) return;
     player.dead = true;
     player.hp = 0;
+    player.deaths = (player.deaths || 0) + 1;
+    this.collectProgress(player, { type: 'deaths', count: 1 });
+    // Ein laufendes Duell endet mit dem Tod — der andere gewinnt.
+    if (this.duels) {
+      const res = this.duels.onDeath(player.characterId);
+      if (res) this.emitDuelEnd(res);
+    }
     const dura = damageDurability(player.inv, 10);
     if (dura.broken.length) {
       this.emitTo(player, { t: 'durability_broken', slots: dura.broken });
@@ -2065,7 +2350,7 @@ export class ZoneServer {
       if (p.dead) continue;
       p.atkCd = Math.max(0, p.atkCd - dt);
       p.castLock = Math.max(0, p.castLock - dt);
-      for (let i = 0; i < 3; i++) p.cooldowns[i] = Math.max(0, Math.round((p.cooldowns[i] - dt) * 1000) / 1000);
+      for (let i = 0; i < 6; i++) p.cooldowns[i] = Math.max(0, Math.round((p.cooldowns[i] - dt) * 1000) / 1000);
       p.mp = Math.min(p.stats.mp, p.mp + MANA_REGEN * dt);
       if (p.buff && p.buff.time > 0) {
         p.buff.time -= dt;

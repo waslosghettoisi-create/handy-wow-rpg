@@ -19,6 +19,8 @@ import { WORLD_ZONES, START_ZONE } from './zones.data.js';
 import { CLASSES, TICK_MS, xpNeeded } from './config.js';
 import { inventoryView, addItem, canFit } from './inventory.js';
 import { SocialHub, ChatGuard } from './social.js';
+import { DuelManager, DUEL_RULES } from './duels.js';
+import { createCommandRegistry, COMMANDS, SYSTEM, WHISPER, GROUP, SAY } from './commands.js';
 import { DungeonManager } from './dungeons/instances.js';
 import { DIFFICULTIES, DIFFICULTY_ORDER } from './dungeons/definitions.js';
 import { CONTENT, CONTENT_ORDER, contentListEntry, contentOf, isRaid } from './dungeons/content.js';
@@ -77,6 +79,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     const fresh = new ZoneServer({ ...zoneDeps, zoneId });
     fresh.guilds = guildsRef;
     fresh.instances = dungeonsRef;
+    fresh.duels = duels;
     zones.set(zoneId, fresh);
     log('zone_built', zoneId);
     return fresh;
@@ -101,6 +104,22 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   dungeonsRef = dungeons;
   const sessions = new Map();   // playerId -> { ws, player, accountId }
   const sockets = new Set();
+  /** Startzeit des Servers — Grundlage der Spieluhr (24 Spielminuten = 1 Tag). */
+  const serverBootAt = Date.now();
+
+  /* ---------- Duelle (Zyklus 11) ----------
+     Zeit läuft über `duels.tick(now)` im Spieltakt. `now` ist injizierbar,
+     damit die Tests nicht drei Sekunden warten müssen. */
+  const duels = new DuelManager();
+  // Bestehende und künftige Zonen bekommen den Manager. `zone` steht zu
+  // diesem Zeitpunkt, weitere Zonen entstehen erst über `ensureZone` — dort
+  // wird der Verweis ebenfalls gesetzt.
+  for (const z of zones.values()) z.duels = duels;
+  zone.duels = duels;
+  /** charId → Name des letzten Flüsterpartners (für /antworten). */
+  const replyTo = new Map();
+  /** charId → Set<name> ignorierter Spieler (klein geschrieben). */
+  const ignored = new Map();
 
   // Gruppen-Änderungen an alle Mitglieder melden (Server-Sicht, nicht Client-Sicht)
   social.bindDungeons(dungeons, group => {
@@ -149,7 +168,8 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         arenaRating: player.arenaRating, arenaWins: player.arenaWins, arenaLosses: player.arenaLosses,
         arenaStreak: player.arenaStreak, arenaBest: player.arenaBest, arenaMatches: player.arenaMatches,
         bank: player.bank, achievements: player.achievements, titles: player.titles,
-        zoneId: player.zoneId
+        zoneId: player.zoneId,
+        deaths: player.deaths, duelsWon: player.duelsWon, duelsLost: player.duelsLost
       });
       player.settleDirty = false;
     } catch (e) { log('persist_failed', e.message); }
@@ -172,6 +192,28 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     last = now;
     if (dt <= 0) return;
     for (const z of zones.values()) z.step(dt, now);
+
+    /* Duelle im Takt: Countdown starten, Forderungen ablaufen lassen.
+       Die Meldungen gehen an beide Beteiligten — auch wenn sie inzwischen
+       die Zone gewechselt haben (dann bricht das Duell ab, §onLeave). */
+    for (const ev of duels.tick(now)) {
+      if (ev.type === 'started') announceDuel(ev.duel, 'läuft');
+      else if (ev.type === 'timeout') {
+        for (const cid of [ev.duel.a, ev.duel.b]) {
+          const p = findOnlineByCharId(cid);
+          if (p) sendToPlayer(p, {
+            t: 'duel_end', winner: null, loser: null, reason: 'timeout',
+            text: 'Zeit abgelaufen — kein Sieger.'
+          });
+        }
+      } else if (ev.type === 'expired') {
+        const p = findOnlineByCharId(ev.challenge.challenger);
+        if (p) sendToPlayer(p, {
+          t: 'system', channel: SYSTEM,
+          text: `Deine Duellforderung an ${ev.challenge.targetName} ist abgelaufen.`
+        });
+      }
+    }
     // Periodischer Zustands-Broadcast (Positionen, HP, Gegner)
     // Zustand wird getrennt je Umgebung verschickt: Hauptwelt sieht nur Hauptwelt,
     // eine Instanz sieht nur ihre eigenen Spieler/Gegner. Sonst wären Instanzspieler
@@ -491,7 +533,11 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
           achievements: char.achievements, collectibles: char.collectibles,
           titles: char.titles, bank: char.bank,
           x: char.x, z: char.z,
-          zoneId: char.zoneId || START_ZONE
+          zoneId: char.zoneId || START_ZONE,
+          deaths: char.deaths ?? 0,
+          duelsWon: char.duelsWon ?? 0,
+          duelsLost: char.duelsLost ?? 0,
+          createdAt: char.createdAt || null
         });
         meta.player = player;
         sessions.set(player.id, { ws, player, accountId: meta.account.id });
@@ -574,6 +620,21 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
           return send(ws, reject('travel', {
             reason: 'level_too_low', zone: targetId, required: Math.max(1, link.level - 2)
           }));
+        }
+
+        // Ein laufendes Duell endet mit dem Zonenwechsel: Der Gegner wäre
+        // plötzlich allein. Statt stillschweigend abzubrechen, gewinnt er.
+        if (duels.duelOf(p.characterId)) {
+          const res = duels.onLeave(p.characterId);
+          if (res) {
+            from.emitDuelEnd(res);
+            sendToPlayer(p, {
+              t: 'duel_end', winner: res.winnerName, loser: res.loserName,
+              reason: 'left', text: 'Du hast die Zone verlassen — Duell verloren.'
+            });
+            if (res.loser === p.characterId) p.duelsLost = (p.duelsLost || 0) + 1;
+            else p.duelsWon = (p.duelsWon || 0) + 1;
+          }
         }
 
         // Umhängen: alte Zone verlassen, neue betreten, an den Rückweg stellen.
@@ -796,6 +857,124 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         const res = zoneFor(p).respawnPlayer(p);
         if (!res.ok) send(ws, { t: 'action_rejected', action: 'respawn', reason: res.reason });
         return;
+      }
+
+      /* ================= BEFEHLE (Zyklus 11) =================
+         Der Client schickt nur die Zeile; alles andere entscheidet der Server.
+         Damit ist `/who` genauso autoritativ wie ein Angriff: Es gibt keinen
+         Weg, sich Spielerlisten zu erschleichen, die es nicht gibt. */
+      case 'cmd': {
+        const p = requirePlayer(ws); if (!p) return;
+        // Ein doppelter Schrägstrich („//hilfe") ist ein Tippfehler, kein
+        // Befehl — normalisieren, bevor die Registry ihn ablehnt.
+        const raw = String(msg.line || '');
+        // `run()` erwartet die Zeile **ohne** führenden Schrägstrich.
+        const line = raw.replace(/^\/+/, '').trim();
+        if (raw.length > 400) return send(ws, { t: 'system', text: 'Befehl zu lang.' });
+        const reg = createCommandRegistry(commandContext(p));
+        let res;
+        try { res = reg.run(line); }
+        catch (e) {
+          // Ein Fehler in der Registry darf nicht wie „keine Antwort" aussehen.
+          send(ws, { t: 'system', channel: SYSTEM, text: `Befehlsfehler: ${e.message}` });
+          log('cmd_error', e.stack || e.message);
+          return;
+        }
+        if (res.debug) send(ws, { t: 'system', channel: SYSTEM, text: `[dbg] ${res.debug}` });
+        for (const l of res.lines || []) {
+          send(ws, { t: 'system', channel: l.channel || SYSTEM, text: l.text });
+        }
+        // Nebenwirkungen: Chat, Fenster, Emote, Abmelden
+        if (res.chat) sendChatMessage(p, res.chat.channel, res.chat.text);
+        if (res.openWindow) send(ws, { t: 'open_window', panel: res.openWindow });
+        if (res.emote) {
+          const text = { dance: 'tanzt.', wave: 'winkt.', bow: 'verbeugt sich.' }[res.emote] || 'gestikuliert.';
+          const view = zoneFor(p).publicView(p);
+          zoneFor(p).emit({ t: 'emote', id: p.id, name: p.name, kind: res.emote, x: view.x, z: view.z });
+          send(ws, { t: 'system', channel: SYSTEM, text: `Du ${text}` });
+        }
+        if (res.logout) {
+          ws.meta.wantLogout = true;
+          send(ws, { t: 'logout_prompt', reason: 'command' });
+        }
+        return;
+      }
+
+      /* ================= FLÜSTERN =================
+         Eigener Nachrichtentyp statt `chat` mit Kanal: Flüstern hat ein Ziel
+         und geht an **einen** Empfänger. Über `chat` wäre es an alle gegangen. */
+      case 'whisper': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = whisperTo(p, String(msg.name || ''), String(msg.text || ''));
+        if (!res.ok) {
+          const why = {
+            player_not_found: 'Spieler ist nicht online.',
+            ignored: 'Der Spieler ignoriert dich.',
+            ignored_by_you: 'Du hast diesen Spieler ignoriert.',
+            rate_limited: 'Zu schnell.',
+            empty: 'Leere Nachricht.',
+            self: 'Du kannst dir nicht selbst flüstern.'
+          }[res.reason] || res.reason;
+          return send(ws, { t: 'system', channel: SYSTEM, text: why });
+        }
+        return;
+      }
+
+      /* ================= DUELLE ================= */
+      case 'duel_challenge': {
+        const p = requirePlayer(ws); if (!p) return;
+        return finishDuelAction(duelChallenge(p, String(msg.name || '')), ws);
+      }
+
+      case 'duel_accept': {
+        const p = requirePlayer(ws); if (!p) return;
+        return finishDuelAction(duelAccept(p), ws);
+      }
+
+      case 'duel_decline': {
+        const p = requirePlayer(ws); if (!p) return;
+        return finishDuelAction(duelDecline(p), ws);
+      }
+
+      case 'attack_player': {
+        // Nur im Duell oder in einer PvP-Zone. `attackPlayer` prüft beides.
+        const p = requirePlayer(ws); if (!p) return;
+        const res = zoneFor(p).attackPlayer(p, String(msg.name || ''));
+        if (!res.ok) {
+          if (res.reason === 'cooldown') return;    // normal, kein Fehler
+          return send(ws, { t: 'action_rejected', action: 'attack_player', reason: res.reason, distance: res.distance });
+        }
+        return;
+      }
+
+      case 'ignore_add':
+      case 'ignore_remove':
+      case 'friend_remove': {
+        const p = requirePlayer(ws); if (!p) return;
+        const name = String(msg.name || '').trim();
+        if (!name) return send(ws, { t: 'error', reason: 'missing_name' });
+        if (msg.t === 'ignore_add') {
+          ignoredAdd(p, name);
+          return send(ws, { t: 'system', channel: SYSTEM, text: `${name} wird ignoriert.` });
+        }
+        if (msg.t === 'ignore_remove') {
+          ignoredRemove(p, name);
+          return send(ws, { t: 'system', channel: SYSTEM, text: `${name} ist nicht mehr ignoriert.` });
+        }
+        const target = findPlayerByName(name) || findCharacterByName(name);
+        if (!target) return send(ws, { t: 'error', reason: 'player_not_found' });
+        social.removeFriend(p.characterId, target.characterId || target.id);
+        return send(ws, { t: 'friends', friends: friendListView(p) });
+      }
+
+      case 'friends_list': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'friends', friends: friendListView(p) });
+      }
+
+      case 'duel_state': {
+        const p = requirePlayer(ws); if (!p) return;
+        return send(ws, { t: 'duel_state', ...duels.viewFor(p.characterId) });
       }
 
       case 'chat': {
@@ -1685,6 +1864,301 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     return { ok: false, reason: 'item_not_found' };
   }
 
+  /* =====================================================================
+     Befehlskontext (Zyklus 11)
+     Alles, was `commands.js` braucht, an einer Stelle — dadurch ist die
+     Befehlsschicht ohne Netz testbar und der Server bleibt dünn.
+     ===================================================================== */
+
+  /** Spieler in Sichtweite (gleiche Zone, ohne Instanzen). */
+  function onlinePlayerViews() {
+    const out = [];
+    for (const z of zones.values()) {
+      for (const p of z.players.values()) {
+        out.push({
+          name: p.name, level: p.level, cls: CLASSES[p.cls]?.name || p.cls,
+          zone: z.zoneId, zoneName: z.zoneDef?.name || z.zoneId, guild: p.guildId || null
+        });
+      }
+    }
+    return out.sort((a, b) => b.level - a.level || a.name.localeCompare(b.name));
+  }
+
+  function findCharacterByName(name) {
+    const clean = String(name || '').toLowerCase();
+    if (!clean) return null;
+    // Offline-Suche für Freundesliste: `store` kennt alle Charaktere nicht,
+    // nur der Account. Deshalb gehen wir über die laufenden Sitzungen und
+    // akzeptieren sonst „nicht gefunden" — ehrlich statt geraten.
+    for (const s of sessions.values()) {
+      if (s.player && s.player.name.toLowerCase() === clean) return s.player;
+    }
+    return null;
+  }
+
+  function ignoredSetOf(charId) {
+    if (!ignored.has(charId)) ignored.set(charId, new Set());
+    return ignored.get(charId);
+  }
+
+  function ignoredAdd(player, name) {
+    const clean = name.toLowerCase();
+    if (clean === player.name.toLowerCase()) return { ok: false, reason: 'self' };
+    ignoredSetOf(player.characterId).add(clean);
+    return { ok: true };
+  }
+
+  function ignoredRemove(player, name) {
+    const set = ignoredSetOf(player.characterId);
+    const clean = name.toLowerCase();
+    if (!set.has(clean)) return { ok: false, reason: 'not_ignored' };
+    set.delete(clean);
+    return { ok: true };
+  }
+
+  /**
+   * Flüstern. Prüft Empfänger, Blockaden und Spam-Bremse und legt den
+   * Antwortpartner fest — der einzige Weg, `/antworten` glaubwürdig zu machen.
+   */
+  function whisperTo(from, name, text) {
+    const target = findPlayerByName(name);
+    if (!target) return { ok: false, reason: 'player_not_found' };
+    if (target.characterId === from.characterId) return { ok: false, reason: 'self' };
+    const v = chatGuard.validate(from.characterId, text);
+    if (!v.ok) return { ok: false, reason: v.reason };
+    if (ignoredSetOf(target.characterId).has(from.name.toLowerCase())) {
+      return { ok: false, reason: 'ignored' };
+    }
+    if (ignoredSetOf(from.characterId).has(target.name.toLowerCase())) {
+      return { ok: false, reason: 'ignored_by_you' };
+    }
+    sendToPlayer(target, { t: 'whisper', from: from.name, fromId: from.id, text: v.text, at: Date.now() });
+    replyTo.set(target.characterId, from.name);
+    // Der Absender bekommt seine eigene Zeile zurück — der Client zeigt sie
+    // dann im Chat, ohne sie selbst erfunden zu haben.
+    sendToPlayer(from, { t: 'whisper', from: from.name, to: target.name, text: v.text, at: Date.now(), own: true });
+    return { ok: true, name: target.name, text: v.text };
+  }
+
+  /** Chat über den regulären Weg (Kanalprüfung, Spam-Bremse, Gruppe/Welt). */
+  function sendChatMessage(p, channel, text) {
+    const v = chatGuard.validate(p.characterId, text);
+    if (!v.ok) return { ok: false, reason: v.reason };
+    const chan = channel === 'group' ? 'group' : channel === 'say' ? 'say' : 'world';
+    const payload = { t: 'chat', channel: chan, from: p.name, fromId: p.id, text: v.text, at: Date.now() };
+    if (chan === 'group') {
+      const g = social.getGroupOf(p.characterId);
+      if (!g) return { ok: false, reason: 'no_group' };
+      notifyGroup(g, payload);
+      return { ok: true };
+    }
+    if (chan === 'say') {
+      // „Sagen" ist lokal: nur die eigene Zone, und nur in Sichtweite der Figur.
+      const z = zoneFor(p);
+      const view = z.publicView(p);
+      for (const other of z.players.values()) {
+        if (other.characterId === p.characterId) continue;
+        if (Math.hypot(other.x - view.x, other.z - view.z) > 25) continue;
+        sendToPlayer(other, payload);
+      }
+      sendToPlayer(p, { ...payload, own: true });
+      return { ok: true };
+    }
+    broadcast(payload);
+    return { ok: true };
+  }
+
+  function friendListView(player) {
+    const ids = social.listFriends(player.characterId);
+    return ids.map(cid => {
+      const online = findOnlineByCharId(cid);
+      return {
+        name: online ? online.name : characterName(cid),
+        online: !!online,
+        level: online ? online.level : null,
+        zone: online ? (zones.get(online.zoneId)?.zoneDef?.name || online.zoneId) : null
+      };
+    });
+  }
+
+  /** Kontextobjekt für `createCommandRegistry`. */
+  function commandContext(player) {
+    return {
+      player,
+      onlinePlayers: onlinePlayerViews,
+      findPlayer: findPlayerByName,
+      groupOf: charId => social.getGroupOf(charId),
+      groupMembersInfo: group => [...group.members].map(cid => {
+        const p = findOnlineByCharId(cid);
+        return p
+          ? { name: p.name, level: p.level, cls: CLASSES[p.cls]?.name || p.cls, zone: p.zoneId }
+          : { name: characterName(cid), level: 0, cls: '—', zone: '—', offline: true };
+      }),
+      whisper: (name, text) => {
+        const res = whisperTo(player, name, text);
+        return res.ok ? res : { ok: false, reason: res.reason };
+      },
+      replyTo: () => replyTo.get(player.characterId) || null,
+      setReplyTo: name => replyTo.set(player.characterId, name),
+      friends: () => friendListView(player),
+      addFriend: name => {
+        const t = findPlayerByName(name);
+        if (!t) return { ok: false, reason: 'player_not_found' };
+        return social.addFriend(player.characterId, t.characterId);
+      },
+      removeFriend: name => {
+        const t = findPlayerByName(name) || findCharacterByName(name);
+        if (!t) return { ok: false, reason: 'not_found' };
+        return social.removeFriend(player.characterId, t.characterId || t.id);
+      },
+      ignore: name => ignoredAdd(player, name),
+      unignore: name => ignoredRemove(player, name),
+      groupInvite: name => groupInviteByServer(player, name),
+      groupLeave: () => {
+        const g = social.leaveGroup(player.characterId);
+        if (g) notifyGroup(g, {
+          t: 'group_update', members: [...g.members].map(characterName),
+          leader: characterName(g.leaderId)
+        });
+        sendToPlayer(player, { t: 'group_update', members: [], leader: null });
+        return { ok: true };
+      },
+      groupKick: name => groupKickByServer(player, name),
+      groupPromote: name => groupPromoteByServer(player, name),
+      duelChallenge: name => {
+        // Fehler sichtbar machen: der Befehl antwortet mit dem Grund, statt
+        // still zu scheitern. `player_not_found` war im Prüfstand unsichtbar.
+        const target = findPlayerByName(name);
+        if (!target) return { ok: false, reason: 'player_not_found' };
+        return duelChallenge(player, target.name);
+      },
+      duelAccept: () => duelAccept(player),
+      duelDecline: () => duelDecline(player),
+      openWindow: panelId => panelId,
+      worldClock: () => {
+        // Der Server führt die Tageszeit selbst: 24 Spielminuten = 1 Tag.
+        // Vorher hatte nur der Renderer eine Uhr — `/zeit` hätte geraten.
+        const bootAt = serverBootAt;
+        const hours = ((Date.now() - bootAt) / (60 * 1000)) * 24 + 9;
+        const hour = Math.floor(hours % 24);
+        const phase = hour < 5 ? 'Nacht' : hour < 8 ? 'Morgengrauen' : hour < 17 ? 'Tag' : hour < 21 ? 'Abend' : 'Nacht';
+        const z = zoneFor(player);
+        return { hour, weather: z.weather || z.zoneDef?.weatherBase || 'klar', phase };
+      },
+      logout: () => true
+    };
+  }
+
+  /**
+   * Gruppeneinladung über den Server (der Client könnte `social.invite` auch
+   * direkt rufen — genau das soll er nicht; hier wird eine Stelle genutzt).
+   */
+  function groupInviteByServer(player, name) {
+    const target = findPlayerByName(name);
+    if (!target) return { ok: false, reason: 'player_not_found' };
+    const res = social.invite(target.characterId, player.characterId);
+    if (!res.ok) return res;
+    const g = res.group;
+    notifyGroup(g, {
+      t: 'group_update', members: [...g.members].map(characterName),
+      leader: characterName(g.leaderId)
+    });
+    return { ok: true };
+  }
+
+  function groupKickByServer(player, name) {
+    const g = social.getGroupOf(player.characterId);
+    if (!g) return { ok: false, reason: 'not_member' };
+    if (g.leaderId !== player.characterId) return { ok: false, reason: 'not_leader' };
+    const target = findPlayerByName(name);
+    if (!target || !g.members.has(target.characterId)) return { ok: false, reason: 'not_member' };
+    if (target.characterId === player.characterId) return { ok: false, reason: 'self' };
+    social.leaveGroup(target.characterId);
+    const after = social.getGroupOf(player.characterId);
+    if (after) {
+      notifyGroup(after, {
+        t: 'group_update', members: [...after.members].map(characterName),
+        leader: characterName(after.leaderId)
+      });
+    }
+    sendToPlayer(target, { t: 'group_update', members: [], leader: null, kicked: true });
+    return { ok: true };
+  }
+
+  function groupPromoteByServer(player, name) {
+    const g = social.getGroupOf(player.characterId);
+    if (!g) return { ok: false, reason: 'not_member' };
+    if (g.leaderId !== player.characterId) return { ok: false, reason: 'not_leader' };
+    const target = findPlayerByName(name);
+    if (!target || !g.members.has(target.characterId)) return { ok: false, reason: 'not_member' };
+    if (target.characterId === g.leaderId) return { ok: false, reason: 'self' };
+    g.leaderId = target.characterId;
+    notifyGroup(g, {
+      t: 'group_update', members: [...g.members].map(characterName),
+      leader: characterName(g.leaderId)
+    });
+    return { ok: true };
+  }
+
+  /* ---------- Duelle ---------- */
+
+  function duelChallenge(player, name) {
+    const target = findPlayerByName(name);
+    if (!target) return { ok: false, reason: 'player_not_found' };
+    const res = duels.challenge(player, target);
+    if (!res.ok) return res;
+    sendToPlayer(target, {
+      t: 'duel_challenge', from: player.name, expiresIn: Math.round(DUEL_RULES.challengeMs / 1000)
+    });
+    return { ok: true, name: target.name };
+  }
+
+  function duelAccept(player) {
+    const res = duels.accept(player.characterId);
+    if (!res.ok) return res;
+    announceDuel(res.duel, 'beginnt');
+    return { ok: true, against: res.against };
+  }
+
+  function duelDecline(player) {
+    const res = duels.decline(player.characterId);
+    if (!res.ok) return res;
+    const other = findOnlineByCharId(res.challenge.challenger);
+    if (other) sendToPlayer(other, { t: 'duel_declined', by: player.name });
+    return { ok: true, against: res.against };
+  }
+
+  /** Beide Beteiligten bekommen dasselbe Bild vom Duell. */
+  function announceDuel(duel, word) {
+    const msg = {
+      t: 'duel_start', id: duel.id, a: duel.aName, b: duel.bName,
+      countdown: Math.round(DUEL_RULES.countdownMs / 1000), word
+    };
+    for (const cid of [duel.a, duel.b]) {
+      const p = findOnlineByCharId(cid);
+      if (p) sendToPlayer(p, msg);
+    }
+  }
+
+  function finishDuelAction(res, ws) {
+    if (!res.ok) {
+      const why = {
+        player_not_found: 'Spieler ist nicht online.',
+        self: 'Mit dir selbst? Das endet unentschieden.',
+        dead: 'Tote kämpfen nicht.',
+        target_dead: 'Der Spieler ist tot.',
+        same_zone: 'Ihr müsst in derselben Zone stehen.',
+        in_duel: 'Du stehst bereits in einem Duell.',
+        target_in_duel: 'Der Spieler kämpft gerade.',
+        none: 'Kein offenes Duell.',
+        expired: 'Die Forderung ist abgelaufen.',
+        not_ready: 'Dein Gegner ist nicht bereit.'
+      }[res.reason] || 'Das Duell kann gerade nicht beginnen.';
+      return send(ws, { t: 'system', channel: SYSTEM, text: why });
+    }
+    return;
+  }
+
   function reject(action, res) {
     return { t: 'action_rejected', action, reason: res.reason, required: res.required, level: res.level, cost: res.cost };
   }
@@ -1714,6 +2188,20 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   return {
     wss,
     zone,
+    /**
+     * Führt eine Befehlzeile für einen Spieler aus (für Debug/Prüfstand).
+     * Nutzt **denselben** Weg wie der `cmd`-Handler — kein zweiter Pfad.
+     */
+    runCommand(player, line) {
+      if (!player) return { ok: false, error: 'no_player' };
+      try {
+        const reg = createCommandRegistry(commandContext(player));
+        const res = reg.run(String(line || '').replace(/^\/+/, '').trim());
+        return { ok: true, lines: res.lines || [], debug: res.debug || null };
+      } catch (e) {
+        return { ok: false, error: e.message, stack: String(e.stack).split('\n').slice(0, 3) };
+      }
+    },
     zones,
     zoneFor,
     social,

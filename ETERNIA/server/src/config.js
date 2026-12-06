@@ -111,7 +111,10 @@ export const CLASSES = {
     skills: [
       { id: 'whirlwind', name: 'Wirbelwind', icon: '🌪', cost: 12, cd: 4.5 },
       { id: 'shieldbash', name: 'Schildstoß', icon: '💥', cost: 16, cd: 7 },
-      { id: 'warcry', name: 'Kriegsschrei', icon: '🔥', cost: 20, cd: 16 }
+      { id: 'warcry', name: 'Kriegsschrei', icon: '🔥', cost: 20, cd: 16 },
+      { id: 'charge', name: 'Sturmangriff', icon: '✨', cost: 10, cd: 12 },
+      { id: 'rend', name: 'Zerfleischen', icon: '✨', cost: 18, cd: 9 },
+      { id: 'slam', name: 'Zerschmettern', icon: '✨', cost: 22, cd: 6 }
     ]
   },
   mage: {
@@ -121,7 +124,10 @@ export const CLASSES = {
     skills: [
       { id: 'fireball', name: 'Feuerball', icon: '🔥', cost: 14, cd: 2.2 },
       { id: 'frostnova', name: 'Frostnova', icon: '❄', cost: 22, cd: 6.5 },
-      { id: 'blink', name: 'Blinzeln', icon: '💨', cost: 12, cd: 6 }
+      { id: 'blink', name: 'Blinzeln', icon: '💨', cost: 12, cd: 6 },
+      { id: 'frostbolt', name: 'Frostblitz', icon: '✨', cost: 12, cd: 2.5 },
+      { id: 'arcaneintellect', name: 'Arkane Intelligenz', icon: '✨', cost: 0, cd: 30 },
+      { id: 'pyroblast', name: 'Pyroschlag', icon: '✨', cost: 34, cd: 12 }
     ]
   },
   rogue: {
@@ -130,7 +136,10 @@ export const CLASSES = {
     skills: [
       { id: 'knives', name: 'Wurfmesser', icon: '🔪', cost: 12, cd: 3 },
       { id: 'shadowstep', name: 'Schattenschritt', icon: '🌑', cost: 15, cd: 6 },
-      { id: 'poison', name: 'Giftklinge', icon: '☠', cost: 18, cd: 12 }
+      { id: 'poison', name: 'Giftklinge', icon: '☠', cost: 18, cd: 12 },
+      { id: 'sinisterstrike', name: 'Finsterer Stoß', icon: '✨', cost: 10, cd: 2 },
+      { id: 'evasion', name: 'Entrinnen', icon: '✨', cost: 16, cd: 15 },
+      { id: 'eviscerate', name: 'Ausweiden', icon: '✨', cost: 24, cd: 5 }
     ]
   },
   /* --- Neu in Zyklus 4: die fehlenden fünf Klassen des Briefings --- */
@@ -141,7 +150,10 @@ export const CLASSES = {
     skills: [
       { id: 'holystrike', name: 'Heiliger Stoß', icon: '✨', cost: 14, cd: 4 },
       { id: 'consecration', name: 'Weihe', icon: '🕯', cost: 22, cd: 8 },
-      { id: 'layhands', name: 'Handauflegen', icon: '🙌', cost: 30, cd: 20 }
+      { id: 'layhands', name: 'Handauflegen', icon: '🙌', cost: 30, cd: 20 },
+      { id: 'hammerofwrath', name: 'Zornhammer', icon: '✨', cost: 18, cd: 6 },
+      { id: 'divineshield', name: 'Göttlicher Schild', icon: '✨', cost: 26, cd: 18 },
+      { id: 'flashoflight', name: 'Lichtblitz', icon: '✨', cost: 12, cd: 2.5 }
     ]
   },
   priest: {
@@ -151,7 +163,10 @@ export const CLASSES = {
     skills: [
       { id: 'mend', name: 'Wundheilung', icon: '💚', cost: 18, cd: 3.5 },
       { id: 'renew', name: 'Erneuerung', icon: '🌿', cost: 26, cd: 9 },
-      { id: 'smite', name: 'Heilige Züchtigung', icon: '⚡', cost: 16, cd: 5 }
+      { id: 'smite', name: 'Heilige Züchtigung', icon: '⚡', cost: 16, cd: 5 },
+      { id: 'shield', name: 'Machtwort: Schild', icon: '✨', cost: 24, cd: 12 },
+      { id: 'dispel', name: 'Bannen', icon: '✨', cost: 14, cd: 8 },
+      { id: 'holyfire', name: 'Heiliges Feuer', icon: '✨', cost: 22, cd: 7 }
     ]
   },
   druid: {
@@ -160,7 +175,10 @@ export const CLASSES = {
     skills: [
       { id: 'rejuvenation', name: 'Verjüngung', icon: '☘', cost: 20, cd: 6 },
       { id: 'moonfire', name: 'Mondfeuer', icon: '🌙', cost: 15, cd: 4 },
-      { id: 'barkskin', name: 'Borkenhaut', icon: '🪵', cost: 24, cd: 14 }
+      { id: 'barkskin', name: 'Borkenhaut', icon: '🪵', cost: 24, cd: 14 },
+      { id: 'wrath', name: 'Zorn', icon: '✨', cost: 14, cd: 3 },
+      { id: 'shred', name: 'Zerfetzen', icon: '✨', cost: 16, cd: 4 },
+      { id: 'regrowth', name: 'Nachwachsen', icon: '✨', cost: 26, cd: 10 }
     ]
   },
   hunter: {
@@ -170,7 +188,10 @@ export const CLASSES = {
     skills: [
       { id: 'aimedshot', name: 'Gezielter Schuss', icon: '🎯', cost: 18, cd: 3.2 },
       { id: 'multishot', name: 'Mehrfachschuss', icon: '🎆', cost: 24, cd: 7 },
-      { id: 'trapsnare', name: 'Falle', icon: '🪤', cost: 20, cd: 10 }
+      { id: 'trapsnare', name: 'Falle', icon: '🪤', cost: 20, cd: 10 },
+      { id: 'serpentsting', name: 'Schlangenbiss', icon: '✨', cost: 14, cd: 5 },
+      { id: 'aspectcheetah', name: 'Aspekt des Geparden', icon: '✨', cost: 12, cd: 20 },
+      { id: 'killcommand', name: 'Todeskommando', icon: '✨', cost: 22, cd: 8 }
     ]
   },
   warlock: {
@@ -180,7 +201,10 @@ export const CLASSES = {
     skills: [
       { id: 'shadowbolt', name: 'Schattenblitz', icon: '🌑', cost: 16, cd: 2.6 },
       { id: 'corruption', name: 'Verderbnis', icon: '☠', cost: 22, cd: 8 },
-      { id: 'lifeDrain', name: 'Lebensentzug', icon: '🩸', cost: 20, cd: 9 }
+      { id: 'lifeDrain', name: 'Lebensentzug', icon: '🩸', cost: 20, cd: 9 },
+      { id: 'fear', name: 'Furcht', icon: '✨', cost: 18, cd: 14 },
+      { id: 'immolate', name: 'Feuerbrand', icon: '✨', cost: 20, cd: 6 },
+      { id: 'soulharvest', name: 'Seelenernte', icon: '✨', cost: 0, cd: 25 }
     ]
   }
 };

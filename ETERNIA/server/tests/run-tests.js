@@ -179,20 +179,41 @@ await test('Skills: Mana, Cooldown und Reichweite gelten', () => {
   note(`Mana ${p.mp}, Cooldown ${p.cooldowns[0]}s`);
 });
 
-await test('Alle 24 Skills aller 8 Klassen laufen serverseitig fehlerfrei', () => {
+await test('Alle Klassensfähigkeiten laufen serverseitig fehlerfrei', () => {
+  // Belegung seit Zyklus 11: Leiste 1–3 = skills[0..2], Leiste 4 = Talent,
+  // Leiste 5–6 = skills[3..4]. Der Test geht über die Leiste, nicht über das
+  // Array — sonst prüft er eine Belegung, die es nicht mehr gibt.
   let used = 0;
   for (const cls of Object.keys(CLASSES)) {
     const zone = new ZoneServer();
     const p = makeZonePlayer(zone, cls, 0, 0);
-    for (let slot = 0; slot < CLASSES[cls].skills.length; slot++) {
-      p.mp = 9999; p.cooldowns = [0, 0, 0]; p.castLock = 0;
+    const expect = CLASSES[cls].skills.length;
+    // Plätze: 0,1,2,4,5 → fünf Fähigkeiten; 3 ist Talent. Bei 6 Einträgen
+    // im Array sind das die Slots 0–5 ohne 3.
+    for (let slot = 0; slot < expect; slot++) {
+      if (slot === 3) continue;                       // Talentfähigkeit
+      p.mp = 999999; p.cooldowns = [0, 0, 0, 0, 0, 0]; p.castLock = 0;
+      p.dead = false; p.stun = 0; p.silenced = false;
+      const skill = zone.skillAt(p, slot);
+      assert.ok(skill, `${cls}: Leiste ${slot + 1} hat keine Fähigkeit`);
       const res = zone.useSkill(p, slot);
-      assert.equal(res.ok, true, `${cls}.${CLASSES[cls].skills[slot].id} fehlgeschlagen`);
+      assert.equal(res.ok, true, `${cls}.${skill.id} (Leiste ${slot + 1}) fehlgeschlagen: ${res.reason}`);
       used++;
     }
-    note(`${cls}: ${CLASSES[cls].skills.map(s => s.icon).join('')} ok`);
+    note(`${cls}: ${expect - 1} Fähigkeiten ok`);
   }
-  assert.equal(used, 24, 'es müssen 8 Klassen × 3 Skills geprüft werden');
+  // Fünf Plätze je Klasse sind Fähigkeiten (0,1,2,4,5) — Platz 3 ist das
+  // Talent und wird in `talent-tests.js` geprüft.
+  assert.equal(used, 8 * 5, 'es müssen 8 Klassen × 5 Fähigkeiten geprüft werden');
+});
+
+await test('Fähigkeitsleiste hat sechs Klassenplätze, Slot 3 ist das Talent', () => {
+  const zone = new ZoneServer();
+  const p = makeZonePlayer(zone, 'mage', 0, 0);
+  const ids = [0, 1, 2, 4, 5].map(slot => zone.skillAt(p, slot)?.id);
+  assert.deepEqual(ids, ['fireball', 'frostnova', 'blink', 'frostbolt', 'arcaneintellect']);
+  assert.equal(zone.skillAt(p, 3), null, 'Slot 3 ist dem Talent vorbehalten');
+  assert.equal(zone.skillAt(p, 6), null, 'es gibt keinen siebten Platz');
 });
 
 await test('Rollen der 8 Klassen sind gesetzt (tank/healer/dps)', () => {

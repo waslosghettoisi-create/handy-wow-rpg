@@ -293,6 +293,9 @@ const KNOWN_TYPES = new Set([
   'quest_accepted', 'quest_progress', 'quest_completed',
   /* Soziales */
   'group_update', 'group_joined', 'group_loot', 'friends',
+  /* Befehle, Flüstern, Duelle (Zyklus 11) */
+  'whisper', 'open_window', 'emote', 'duel_challenge', 'duel_start', 'duel_end',
+  'duel_declined', 'duel_state', 'pvp_hit', 'logout_prompt',
   /* Wirtschaft */
   'bank', 'auctions', 'auctions_mine', 'auction_outbid', 'auction_sold', 'auction_price',
   'mailbox', 'mailbox_claimed', 'mailbox_item', 'vendor_bought',
@@ -992,18 +995,54 @@ class Game {
 
     /* --- Chat --- */
     net.on('chat', (msg) => {
-      const channel = msg.channel === 'group' ? 'party' : 'world';
-      const own = msg.from === this.player?.name;
+      // Drei Kanäle, drei Farben: sagen (nah), Gruppe, Welt. „sagen" kam mit
+      // dem Befehlssatz dazu — vorher gab es nur Gruppe und Welt.
+      const channel = msg.channel === 'group' ? 'party' : msg.channel === 'say' ? 'say' : 'world';
+      const own = msg.from === this.player?.name || !!msg.own;
+      const label = channel === 'party' ? '[Gruppe]' : channel === 'say' ? '[Sagen]' : '[Welt]';
       this.hud.pushChat({
-        channel: channel === 'party' ? '[Gruppe]' : '[Welt]',
+        channel: label,
         author: msg.from || '',
         text: msg.text,
-        color: own ? '#9ad0ff' : channel === 'party' ? '#8ce0a0' : '#e8e8e8'
+        color: own ? '#9ad0ff' : channel === 'party' ? '#8ce0a0' : channel === 'say' ? '#d8d8c0' : '#e8e8e8'
       });
       const chat = this.ui.instances.get('chat');
       if (chat?.push && !own) chat.push({ channel, author: msg.from, text: msg.text });
     });
-    net.on('system', (msg) => this.hud.pushChat({ channel: '[System]', text: msg.text, color: '#e0c060' }));
+
+    /* --- Befehle, Flüstern, Duelle (Zyklus 11) --- */
+    net.on('system', (msg) => this.onSystem(msg));
+    net.on('whisper', (msg) => this.onWhisper(msg));
+    net.on('duel_challenge', (msg) => this.onDuelChallenge(msg));
+    net.on('duel_start', (msg) => this.onDuelStart(msg));
+    net.on('duel_end', (msg) => this.onDuelEnd(msg));
+    net.on('duel_declined', (msg) => {
+      this.hud.pushChat({ channel: '[Duell]', text: `${msg.by} hat abgelehnt.` });
+      this.refresh('social');
+    });
+    net.on('duel_state', (msg) => {
+      this.pendingDuel = msg.incoming ? { from: msg.incoming.from, expiresIn: msg.incoming.expiresIn } : null;
+      this.activeDuel = msg.duel ? { id: msg.duel.id, against: msg.duel.against, state: msg.duel.state } : null;
+      this.refresh('social');
+    });
+    net.on('open_window', (msg) => {
+      // Der Server darf Fenster öffnen (Befehle wie /beutel). Der Client
+      // entscheidet nicht, was es gibt — er öffnet nur, was er kennt.
+      if (msg?.panel) this.ui.openPanel(msg.panel);
+    });
+    net.on('emote', (msg) => this.onEmote(msg));
+    net.on('pvp_hit', (msg) => {
+      this.hud.pushEvent({ icon: '⚔', kind: 'combat', text: `${msg.fromName} → ${msg.toName}: ${msg.dmg}` });
+      if (msg.to === this.player?.id) {
+        this.postfx?.flashDamage?.(Math.min(1, msg.dmg / Math.max(1, this.player.hpMax || 200)) * 4 + 0.2);
+      }
+    });
+    // `/abmelden`: Der Server hat den Befehl angenommen — jetzt zurück zur
+    // Charakterauswahl. Der Token wird gelöscht, wie beim Klick auf „Abmelden".
+    net.on('logout_prompt', () => {
+      this.hud.pushChat({ channel: '[System]', text: 'Bis bald in Ashenmoor.' });
+      this.screens?.logout?.();
+    });
 
     /* --- Gruppe --- */
     net.on('friends', (msg) => {
@@ -1753,52 +1792,121 @@ class Game {
     });
   }
 
+  /**
+   * Slash-Befehle gehen an den **Server** (`{t:'cmd'}`), nicht in den Client.
+   *
+   * Warum: Ein Befehl wie `/wer` liest Spielerlisten, `/freund` ändert
+   * Freundschaften, `/duell` startet einen Kampf. Im Client wäre das eine
+   * Behauptung; auf dem Server ist es eine Tatsache — und dieselbe Regel gilt
+   * dann auch für jeden, der den Client manipuliert.
+   *
+   * Der Client kennt nur den Sonderfall `/fensterbezogen`: Fenster, die er
+   * selbst öffnen kann, öffnet er sofort, damit es keinen Umweg über das Netz
+   * gibt. Alles andere wird gesendet.
+   */
   chatCommand(value) {
-    const [cmd, ...rest] = value.slice(1).split(' ');
+    let line = String(value || '').trim();
+    if (!line || !line.startsWith('/')) return;
+    // Ein doppelter Schrägstrich („//hilfe") ist ein Tippfehler, kein Befehl —
+    // vor dem Senden normalisieren, statt den Server mit „//hilfe" zu füttern.
+    line = '/' + line.replace(/^\/+/, '');
+    const [word, ...rest] = line.slice(1).split(' ');
+    const cmd = word.toLowerCase();
+
+    // Chatkanäle bleiben lokal: Sie sind nur eine andere Adresse für `chat`.
     const arg = rest.join(' ').trim();
-    switch (cmd.toLowerCase()) {
-      case 'g':
-      case 'gruppe':
-      case 'p':
-        if (!arg) return toast('Nutzung: /g Nachricht', 'warn');
-        this.net.send({ t: 'chat', channel: 'group', text: arg });
-        return;
-      case 'w':
-      case 'flüster':
-      case 'whisper':
-        // Flüstern gibt es serverseitig nicht — ehrlich sagen statt schlucken.
-        toast('Flüstern ist auf diesem Server nicht freigeschaltet.', 'warn');
-        return;
-      case 'invite':
-        if (!arg) return toast('Nutzung: /invite Name', 'warn');
-        this.sendAction({ type: 'groupInvite', name: arg });
-        return;
-      case 'wer': {
-        const others = this.nearbyAllies.map(a => `${a.name} (${a.level})`);
-        this.hud.pushChat({
-          channel: '[System]',
-          text: others.length
-            ? `In ${this.currentZoneName}: ${others.join(', ')}`
-            : `Außer dir ist niemand in ${this.currentZoneName}.`
-        });
-        return;
-      }
-      case 'zeit':
-        this.hud.pushChat({
-          channel: '[System]',
-          text: `${this.currentHourString()} Uhr · ${weatherName(this.weather)} · ${this.player?.dead ? 'tot' : 'am Leben'}`
-        });
-        return;
-      case 'hilfe':
-      case 'help':
-        this.hud.pushChat({
-          channel: '[System]',
-          text: '/g <Text> Gruppe · /invite <Name> · /wer · /zeit · /hilfe'
-        });
-        return;
-      default:
-        toast(`Unbekannter Befehl: /${cmd}`, 'warn');
+    if (['g', 'gruppe', 'p', 'party'].includes(cmd) && arg) {
+      this.net.send({ t: 'chat', channel: 'group', text: arg });
+      return;
     }
+    if (['s', 'say', 'lokal'].includes(cmd) && arg) {
+      this.net.send({ t: 'chat', channel: 'say', text: arg });
+      return;
+    }
+    if (['w', 'welt', 'world'].includes(cmd) && arg) {
+      this.net.send({ t: 'chat', channel: 'world', text: arg });
+      return;
+    }
+
+    // Alles andere entscheidet der Server.
+    this.net.send({ t: 'cmd', line });
+  }
+
+  /**
+   * Emote eines Spielers (aus `/tanz`, `/winken`, `/verbeugen`).
+   *
+   * Der Server schickt Position und Art; der Client zeigt es. Die Animation
+   * selbst gibt es nicht als Skelett-Animation — also wird das gesagt, statt
+   * so zu tun, als würde die Figur tanzen: eine Sprechblase mit Symbol.
+   */
+  onEmote(msg) {
+    if (!msg) return;
+    const icon = { dance: '💃', wave: '👋', bow: '🙇' }[msg.kind] || '💬';
+    const own = msg.name === this.player?.name;
+    this.hud.pushEvent({
+      icon, kind: 'emote',
+      text: own ? `Du ${msg.kind === 'dance' ? 'tanzt' : msg.kind === 'wave' ? 'winkst' : 'verbeugst dich'}.`
+        : `${msg.name} ${msg.kind === 'dance' ? 'tanzt' : msg.kind === 'wave' ? 'winkt' : 'verbeugt sich'}.`
+    });
+    this.world?.showEmote?.(msg.id, msg.kind, icon);
+  }
+
+  /**
+   * `system` vom Server: eine Zeile für den Chat. Das ist der Kanal, über den
+   * Befehle antworten — auch mehrzeilig (z. B. `/wer` mit 20 Spielern).
+   */
+  onSystem(msg) {
+    if (!msg?.text) return;
+    this.hud.pushChat({ channel: msg.channel || '[System]', text: msg.text });
+  }
+
+  /** Flüstern: eingehend und die eigene Kopie. */
+  onWhisper(msg) {
+    if (!msg) return;
+    const channel = '[Flüstern]';
+    if (msg.own) {
+      // Eigene Zeile — der Client zeigt sie, hat sie aber nicht erfunden.
+      this.hud.pushChat({ channel, text: `An ${msg.to}: ${msg.text}`, own: true });
+      this.audio?.sfx('click');
+      return;
+    }
+    this.hud.pushChat({ channel, text: `${msg.from} flüstert: ${msg.text}`, from: msg.from });
+    this.lastWhisperFrom = msg.from;
+    this.audio?.sfx('tell');
+    // Wer im Chatfenster antworten will: /r reicht, aber der Name steht bereit.
+    this.hud.setReplyTarget?.(msg.from);
+  }
+
+  /** Duellmeldungen: Forderung, Start, Ende. */
+  onDuelChallenge(msg) {
+    this.pendingDuel = { from: msg.from, expiresIn: msg.expiresIn || 30 };
+    this.hud.pushChat({
+      channel: '[Duell]',
+      text: `${msg.from} fordert dich zum Duell. /annehmen oder /abgelehnt (${this.pendingDuel.expiresIn} s)`
+    });
+    toast(`${msg.from} fordert dich zum Duell!`, 'info');
+    this.refresh('social');
+  }
+
+  onDuelStart(msg) {
+    this.pendingDuel = null;
+    this.activeDuel = { id: msg.id, a: msg.a, b: msg.b, countdown: msg.countdown };
+    this.duelCountdown = msg.countdown || 0;
+    this.hud.pushChat({ channel: '[Duell]', text: `Duell ${msg.a} gegen ${msg.b} — ${msg.countdown} s Vorbereitung.` });
+    this.audio?.sfx('horn');
+  }
+
+  onDuelEnd(msg) {
+    this.activeDuel = null;
+    this.pendingDuel = null;
+    const text = msg.reason === 'timeout'
+      ? 'Duell beendet: Zeit abgelaufen, kein Sieger.'
+      : msg.winner
+        ? `Duell beendet: ${msg.winner} gewinnt gegen ${msg.loser}.`
+        : 'Duell beendet.';
+    this.hud.pushChat({ channel: '[Duell]', text });
+    toast(text, msg.winner === this.player?.name ? 'success' : 'info');
+    this.refresh('social');
   }
 
   /* ---------------------------------------------------------------------
@@ -1821,6 +1929,8 @@ class Game {
     input.on('skill3', () => this.castSlot(2));
     input.on('skill4', () => this.castSlot(3));
     input.on('skill5', () => this.castSlot(4));
+    input.on('skill6', () => this.castSlot(5));
+    input.on('skill7', () => this.castSlot(6));
     input.on('dodge', () => this.dodge());
     input.on('jump', () => this.playerController?.jump());
     input.on('inventory', () => this.ui.togglePanel('inventory'));
@@ -1987,18 +2097,24 @@ class Game {
   castSlot(index) {
     if (!this.inWorld) return;
     if (this.player?.dead) { toast('Tot kämpft es sich schlecht.', 'warn'); return; }
+    // Belegung der Leiste (siehe `rebuildAbilities`):
+    //   0 Angriff · 1–3 Skills 0–2 · 4 Talent (Server 3)
+    //   5–6 Skills 3–4 (Server 4–5) · 7 Heiltrank · 8 Manatrank · 9 frei
     if (index === 0) { this.attackNearest(); return; }
-    if (index === 5) { this.usePotion('hp'); return; }
-    if (index === 6) { this.usePotion('mp'); return; }
-    if (index === 7) return;                     // Feld 8 ist absichtlich leer
-    const serverSlot = index - 1;                // 1..4 → 0..3
-    if (serverSlot > 3) return;
+    if (index === 7) { this.usePotion('hp'); return; }
+    if (index === 8) { this.usePotion('mp'); return; }
+    if (index === 9) return;                     // Feld 10 bleibt frei
+    let serverSlot;
+    if (index <= 3) serverSlot = index - 1;      // 1,2,3 → 0,1,2
+    else if (index === 4) serverSlot = 3;        // Talent
+    else if (index === 5) serverSlot = 4;        // vierte Klassenfähigkeit
+    else serverSlot = 5;                         // sechste
     this.playerController?.triggerAttack();
     this.net.skill(serverSlot);
     const cls = this.player?.class || 'warrior';
     const skill = serverSlot === 3
       ? (this.player?.talentActives?.[0] || null)
-      : (SKILLS[cls] || [])[serverSlot];
+      : (SKILLS[cls] || [])[serverSlot > 3 ? serverSlot - 1 : serverSlot];
     if (skill) this.audio?.sfx(skillHeal(skill) ? 'heal' : 'swing');
   }
 
@@ -2443,21 +2559,30 @@ class Game {
    */
   rebuildAbilities() {
     const cls = this.player?.class || 'warrior';
-    const skills = classSkills(cls).slice(0, 3).map((s, i) => ({
-      icon: s.icon, name: s.name, cost: s.cost, desc: `${s.desc || ''} (Taste ${i + 2})`, usable: true
+    // Sechs Klassenfähigkeiten, verteilt auf zwei Blöcke: Leiste 2–4 und 6–7.
+    // Dazwischen liegt die Talentfähigkeit (Leiste 5) — dieselbe Anordnung wie
+    // serverseitig (Slot 3 ist das Talent, nicht die vierte Fähigkeit).
+    const all = classSkills(cls);
+    const keyFor = [2, 3, 4, 6, 7];
+    const skills = all.slice(0, 5).map((s, i) => ({
+      icon: s.icon, name: s.name, cost: s.cost, desc: `${s.desc || ''} (Taste ${keyFor[i]})`, usable: true
     }));
     const talent = (this.player?.talentActives || [])[0];
     const basic = { icon: '⚔', name: 'Angriff', cost: 0, desc: 'Schlägt das Ziel vor dir (Taste 1).' };
     const talentSlot = talent
-      ? { icon: talent.icon || '🌳', name: talent.name, cost: talent.cost || 0, desc: `Talentfähigkeit (Taste 5)` }
+      ? { icon: talent.icon || '🌳', name: talent.name, cost: talent.cost || 0, desc: 'Talentfähigkeit (Taste 5)' }
       : { icon: '🌳', name: 'Talentfähigkeit', cost: 0, desc: 'Erst über den Talentbaum freischalten (Taste 5).', usable: false };
     const potions = [
       { icon: '🧪', name: 'Heiltrank', cost: 0, desc: 'Heiltrank trinken (Taste H). Übrig: ' + (this.player?.potions?.hp ?? 0) },
       { icon: '💙', name: 'Manatrank', cost: 0, desc: 'Manatrank trinken (Taste J). Übrig: ' + (this.player?.potions?.mp ?? 0) }
     ];
-    this.hud.setAbilities([basic, ...skills, talentSlot, ...potions]);
-    // Die Tastenbeschriftung der Leiste an die echte Belegung anpassen.
-    this.hud.setAbilityKeys?.(['1', '2', '3', '4', '5', 'H', 'J', '']);
+    // Reihenfolge: Angriff · Fähigkeit 1–3 · Talent · Fähigkeit 4–5 · Tränke.
+    // `skills` hat bis zu fünf Einträge; fehlt einer, bleibt das Feld leer,
+    // statt die Tränke nach links zu schieben.
+    const row = [basic, ...skills.slice(0, 3), talentSlot, ...skills.slice(3, 5), ...potions];
+    while (row.length < 10) row.push({ icon: '·', name: '—', cost: 0, desc: 'Frei', usable: false });
+    this.hud.setAbilities(row.slice(0, 10));
+    this.hud.setAbilityKeys?.(['1', '2', '3', '4', '5', '6', '7', 'H', 'J', '']);
   }
 
   /**
@@ -2467,16 +2592,19 @@ class Game {
    */
   pushCooldowns() {
     const cls = this.player?.class || 'warrior';
-    const cd = this.player?.cooldowns || [0, 0, 0];
+    const cd = this.player?.cooldowns || [0, 0, 0, 0, 0, 0];
     const defs = SKILLS[cls] || [];
     const talent = (this.player?.talentActives || [])[0];
     const talentCd = talent ? (this.player?.talentCooldowns?.[talent.id] || 0) : 0;
+    // Reihenfolge wie die Leiste: Angriff · Skill 1–3 · Talent · Skill 4–5 · Tränke.
     this.hud.setCooldowns([
       { remaining: 0, total: 1 },
       { remaining: cd[0] || 0, total: defs[0]?.cd || 1 },
       { remaining: cd[1] || 0, total: defs[1]?.cd || 1 },
       { remaining: cd[2] || 0, total: defs[2]?.cd || 1 },
       { remaining: talentCd, total: talent?.cd || 1 },
+      { remaining: cd[4] || 0, total: defs[3]?.cd || 1 },
+      { remaining: cd[5] || 0, total: defs[4]?.cd || 1 },
       { remaining: 0, total: 1 },
       { remaining: 0, total: 1 },
       { remaining: 0, total: 1 }

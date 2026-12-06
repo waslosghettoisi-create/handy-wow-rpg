@@ -52,6 +52,19 @@ namespace Eternia.Net
         public const string VendorSell = "vendor_sell";
         public const string Travel = "travel";
         public const string ZoneChanged = "zone_changed";
+        // Zyklus 11
+        public const string Command = "cmd";
+        public const string Whisper = "whisper";
+        public const string System = "system";
+        public const string OpenWindow = "open_window";
+        public const string Emote = "emote";
+        public const string DuelChallenge = "duel_challenge";
+        public const string DuelStart = "duel_start";
+        public const string DuelEnd = "duel_end";
+        public const string DuelDeclined = "duel_declined";
+        public const string DuelState = "duel_state";
+        public const string PvpHit = "pvp_hit";
+        public const string LogoutPrompt = "logout_prompt";
     }
 
     /* ---------- Händler ---------- */
@@ -142,6 +155,81 @@ namespace Eternia.Net
     }
 
     [Serializable] public class OutTravel { public string t = Msg.Travel; public string zone; }
+
+    /* ------------------------------------------------------------------
+       Zyklus 11: Befehle, Flüstern, Duelle, Emotes
+       Der Unity-Client kennt die Typen, wertet sie aber noch nicht alle aus.
+       Das ist Absicht und steht so in `docs/11_BEFEHLE_DUELLE_FAEHIGKEITEN.md`:
+       Bekannt ist nicht gleich umgesetzt.
+       ------------------------------------------------------------------ */
+
+    /// <summary>Systemzeile vom Server (Antwort auf einen Befehl).</summary>
+    [Serializable] public class InSystem { public string t; public string channel; public string text; }
+
+    /// <summary>Private Nachricht — eingehend oder die eigene Kopie (`own`).</summary>
+    [Serializable] public class InWhisper
+    {
+        public string t; public string from; public string fromId; public string to;
+        public string text; public long at; public bool own;
+    }
+
+    /// <summary>Ein anderer Spieler fordert zum Duell.</summary>
+    [Serializable] public class InDuelChallenge
+    {
+        public string t; public string from; public int expiresIn;
+    }
+
+    /// <summary>Duell beginnt (nach Annahme, mit Vorbereitungszeit).</summary>
+    [Serializable] public class InDuelStart
+    {
+        public string t; public string id; public string a; public string b;
+        public int countdown; public string word;
+    }
+
+    /// <summary>Duell beendet. `winner`/`loser` sind null bei Zeitablauf.</summary>
+    [Serializable] public class InDuelEnd
+    {
+        public string t; public string winner; public string loser; public string reason; public string text;
+    }
+
+    [Serializable] public class InDuelDeclined { public string t; public string by; }
+
+    /// <summary>Zustand der Duelle (offene Forderungen, laufendes Duell).</summary>
+    [Serializable] public class InDuelState
+    {
+        public string t; public DuelView duel; public DuelRequest incoming; public DuelRequest outgoing;
+    }
+
+    [Serializable] public class DuelView
+    {
+        public string id; public string state; public string against; public int inSeconds; public int endsIn;
+    }
+
+    [Serializable] public class DuelRequest { public string from; public string to; public int expiresIn; }
+
+    /// <summary>Server öffnet ein Fenster (Befehl wie `/beutel`).</summary>
+    [Serializable] public class InOpenWindow { public string t; public string panel; }
+
+    /// <summary>Emote eines Spielers (`/tanz`, `/winken`, `/verbeugen`).</summary>
+    [Serializable] public class InEmote
+    {
+        public string t; public string id; public string name; public string kind; public float x; public float z;
+    }
+
+    /// <summary>Spieler-auf-Spieler-Treffer (Duell, PvP-Zone).</summary>
+    [Serializable] public class InPvpHit
+    {
+        public string t; public string from; public string fromName; public string to; public string toName; public int dmg;
+    }
+
+    /// <summary>`/abmelden` wurde angenommen — zurück zur Charakterauswahl.</summary>
+    [Serializable] public class InLogoutPrompt { public string t; public string reason; }
+
+    /// <summary>Befehlzeile senden. Alles, was mit `/` beginnt, geht hier durch.</summary>
+    [Serializable] public class OutCommand { public string t = Msg.Command; public string line; }
+
+    /// <summary>Flüstern an einen Spieler.</summary>
+    [Serializable] public class OutWhisper { public string t = Msg.Whisper; public string name; public string text; }
 
     [Serializable] public class SelfView
     {

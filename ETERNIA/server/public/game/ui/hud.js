@@ -30,9 +30,10 @@ import { CLASSES } from './classes.js';
  *
  * Belegung (siehe `main.js#rebuildAbilities`):
  *   1 Angriff · 2–4 Klassenskills (Server 0–2) · 5 Talentfähigkeit (Server 3)
- *   6 Heiltrank (H) · 7 Manatrank (J) · 8 frei
+ *   6–7 weitere Klassenskills (Server 4–5) · 8 Heiltrank (H) · 9 Manatrank (J)
+ *   10 frei
  */
-const HUD_SLOTS = 8;
+const HUD_SLOTS = 10;
 const ABILITY_SLOTS = HUD_SLOTS;
 
 export class Hud {

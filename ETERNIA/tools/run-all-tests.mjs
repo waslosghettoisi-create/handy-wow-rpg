@@ -25,6 +25,7 @@ const suites = [
   { name: 'Bank/Auktionen (economy-tests.js)', cmd: 'node', args: ['tests/economy-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Händler/Kauf/Verkauf (vendor-tests.js)', cmd: 'node', args: ['tests/vendor-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Zonen/Reisen (zone-tests.js)', cmd: 'node', args: ['tests/zone-tests.js'], cwd: path.join(ROOT, 'server') },
+  { name: 'Befehle/Duelle/Fähigkeiten (command-tests.js)', cmd: 'node', args: ['tests/command-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Zonendaten aktuell (generate-zones.mjs --check)', cmd: 'node', args: ['tools/generate-zones.mjs', '--check'], cwd: ROOT },
   { name: 'Karte zeichnet Übergänge (map-tests.mjs)', cmd: 'node', args: ['tools/map-tests.mjs'], cwd: ROOT },
   { name: 'Arena/PvP (arena-tests.js)', cmd: 'node', args: ['tests/arena-tests.js'], cwd: path.join(ROOT, 'server') },
