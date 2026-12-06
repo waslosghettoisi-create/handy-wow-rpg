@@ -2692,6 +2692,15 @@ function isTextFocus() {
 }
 
 /** WebSocket-Adresse aus der Seite ableiten (funktioniert auch im Proxy). */
+/**
+ * WebSocket-Adresse des Servers.
+ *
+ * Die Seite wird unter derselben Adresse ausgeliefert wie der WebSocket
+ * (`/game/` und `/ws` liegen auf demselben Server), deshalb genügt der
+ * Hostname der Seite. `localhost` wird bewusst nicht verwendet: In der
+ * Vorschau läuft der Browser des Nutzers nicht im Container, `localhost` zeigt
+ * dort auf seinen eigenen Rechner.
+ */
 function defaultServerUrl() {
   if (typeof location === 'undefined') return 'ws://localhost:8080/ws';
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';

@@ -51,8 +51,25 @@ const httpServer = http.createServer((req, res) => {
     return res.end(JSON.stringify(recentEvents));
   }
 
-  // Statische Dev-Konsole
-  const file = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\//, '');
+  // Das Spiel liegt unter /game/. Damit man es ohne Pfadkenntnis findet,
+  // leitet die Wurzel dorthin weiter; die Dev-Konsole bleibt unter /konsole.
+  // Die Wurzel liefert direkt das Spiel aus (kein Umleitungsschritt, der in
+  // eingebetteten Vorschauen hängen bleiben kann).
+  if (url.pathname === '/' || url.pathname === '/game') {
+    const index = path.join(publicDir, 'game', 'index.html');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    return fs.createReadStream(index).pipe(res);
+  }
+  if (url.pathname === '/konsole') {
+    res.writeHead(302, { Location: '/konsole/index.html' });
+    return res.end();
+  }
+
+  // Statische Dev-Konsole und Spiel-Client
+  let rel = url.pathname.replace(/^\//, '');
+  // Verzeichnisse auf ihre index.html abbilden (/game/ → game/index.html)
+  if (rel.endsWith('/')) rel += 'index.html';
+  const file = rel;
   const full = path.join(publicDir, file);
   if (!full.startsWith(publicDir) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
