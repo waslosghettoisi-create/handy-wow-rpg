@@ -495,11 +495,15 @@ async function pumpRaf(frames = 1, dtMs = 16) {
 let serverProcess = null;
 
 async function startServer() {
+  // Achtung: Der Server läuft in einem **eigenen Prozess**. Ein Test kann
+  // deshalb nicht an `zone.players` kommen. Der Prüfstand setzt Zustand
+  // (Gold) über die Debug-Schnittstelle `/api/debug`, die der Dev-Server nur
+  // mit `ETERNIA_DEBUG=1` anbietet. Ohne diese Variable bleibt sie zu.
   const { spawn } = await import('node:child_process');
   const db = path.join(os.tmpdir(), `eternia-pruefstand-${process.pid}.sqlite`);
   serverProcess = spawn(process.execPath, ['bin/dev-server.js'], {
     cwd: path.resolve(here, '..', 'server'),
-    env: { ...process.env, PORT: String(port), DB: db, QUIET: '1' },
+    env: { ...process.env, PORT: String(port), DB: db, QUIET: '1', ETERNIA_DEBUG: '1' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   serverProcess.stdout.on('data', () => {});
@@ -665,10 +669,54 @@ async function main() {
   if (!game.inventory?.length) warn(`Inventar des Spielers fehlt (Beutel ${game.inventory?.length ?? '?'}, Größe ${game.inventorySize ?? '?'})`);
   else ok(`Inventar: ${game.inventory.length} von ${game.inventorySize} Plätzen belegt`);
 
-  const abilities = hud?.elements?.abilityBar?.children?.length;
-  if (abilities != null) ok(`Fähigkeitsleiste: ${abilities} Felder`);
+  // Fähigkeitsleiste: acht Felder, aber nur sechs mit Funktion (1–5, H, J).
+  const bar = game.hud?.elements?.abilityBar || game.hud?.root?.querySelector?.('.ability-bar');
+  const slots = bar?.children?.length ?? 0;
+  if (!slots) warn('Fähigkeitsleiste fehlt');
+  else {
+    const keys = [...bar.children].map(n => n.querySelector?.('.ability-key')?.textContent ?? '');
+    ok(`Fähigkeitsleiste: ${slots} Felder, Tasten ${keys.map(k => k || '·').join(' ')}`);
+    if (keys[0] !== '1' || keys[5] !== 'H' || keys[7] !== '') {
+      fail(`Tastenbeschriftung falsch: ${JSON.stringify(keys)}`);
+    }
+  }
 
   /* 5b. Fenster: Aufbau mit echten Daten */
+  /**
+   * Figur auf der **Serverseite** (die Wahrheit).
+   *
+   * Der Prüfstand läuft im selben Prozess wie der Server, deshalb ist die
+   * Zonenliste direkt erreichbar. Ein Kaufversuch mit nur clientseitig
+   * gesetztem Gold würde am Server scheitern — zu Recht.
+   */
+  // Die Serverfigur hängt an der Zonenliste; sie wird erst beim Login gefüllt.
+  // Achtung: `zone.players` ist eine Map, aber `Object.values` darauf ist leer —
+  // deshalb die Fallunterscheidung. Der Name muss stimmen: Im Prüfstand können
+  // mehrere Figuren derselben Zone angehören.
+  /**
+   * Serverzustand über die Debug-Schnittstelle (`ETERNIA_DEBUG=1`).
+   * Der Server läuft in einem eigenen Prozess — direkte Objektzugriffe gehen
+   * hier nicht, und das ist auch gut so (sonst würde der Prüfstand Dinge
+   * sehen, die ein echter Client nie sieht).
+   */
+  const debugCall = async (body) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/debug`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return res.ok ? res.json() : { error: `HTTP ${res.status}` };
+  };
+  const setServerGold = async (name, gold) => {
+    const r = await debugCall({ action: 'setGold', name, gold });
+    return r;
+  };
+  if (!ownsServer) {
+    // Bei fremdem Server (Vorschau) gibt es keine Debug-Schnittstelle: dann
+    // bleibt die Goldprüfung außen vor, alles andere läuft weiter.
+    warn('fremder Server — Goldprüfung wird übersprungen');
+  }
+
   const panelIds = ['character', 'inventory', 'talents', 'socket', 'questlog', 'map', 'chat',
     'auction', 'bank', 'professions', 'materials', 'settings', 'group', 'guild',
     'dungeons', 'arena', 'contracts', 'reputation', 'mailbox', 'achievements', 'social'];
@@ -714,6 +762,31 @@ async function main() {
   else warn('Berufe blieben ohne Daten');
 
   // Gilde gründen — prüft Formular, Serverregeln und Fensteraktualisierung.
+  // Händler: Sortiment holen, kaufen, Verkauf bestätigen lassen.
+  // Gold serverseitig setzen — der Clientwert wird vom nächsten `self`
+  // überschrieben, ein Kaufversuch mit Clientgold liefe ins Leere.
+  const goldSet = await setServerGold(game.player?.name, 200);
+  if (!goldSet.ok) fail(`Gold ließ sich nicht setzen: ${JSON.stringify(goldSet)}`);
+  else console.log('    Servergold gesetzt:', goldSet.player, '→', goldSet.gold);
+  game.sendAction({ type: 'vendorView', vendorId: 'haendlerin_lena' });
+  await sleep(350);
+  await pumpRaf(1);
+  if (game.vendorStock?.stock?.length) {
+    ok(`Händler führt ${game.vendorStock.stock.length} Waren (Brot ${game.vendorStock.stock[0].price} Gold)`);
+    const goldBefore = goldSet.gold;
+    game.net.on('action_rejected', (m) => {
+      if (m.action === 'vendor_buy') console.log('    Ablehnung:', JSON.stringify(m));
+    });
+    game.sendAction({ type: 'buyItem', vendorId: 'haendlerin_lena', itemId: 'bread', amount: 2 });
+    await sleep(400);
+    await pumpRaf(1);
+    const bread = (game.inventory || []).find(it => it.defId === 'bread');
+    if (bread) ok(`Kauf: 2× Brot, ${game.player?.gold ?? '?'} Gold übrig (vorher ${goldBefore})`);
+    else warn(`Kauf fehlgeschlagen (Gold vorher ${goldBefore})`);
+  } else {
+    fail('Händler lieferte kein Sortiment');
+  }
+
   // Gildengründung braucht Stufe 10 — ein frischer Charakter wird abgelehnt.
   // Genau das prüfen wir: Die Ablehnung muss ankommen und erklärt werden,
   // nicht im Nichts verschwinden.

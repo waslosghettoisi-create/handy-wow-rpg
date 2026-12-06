@@ -62,6 +62,20 @@ namespace Eternia.Net
         public event Action<InMailbox> OnMailbox;
         public event Action<InMailbox> OnMailboxClaimed;
 
+        // --- Händler (seit dem Servermodul vendors.js) ---
+        /// <summary>Sortiment eines Händlers (`vendor` / `vendor_view`).</summary>
+        public event Action<VendorView> OnVendor;
+        /// <summary>Kauf bestätigt: Ware im Beutel, Gold abgebucht.</summary>
+        public event Action<InVendorBought> OnVendorBought;
+        /// <summary>Verkauf bestätigt.</summary>
+        public event Action<InVendorSold> OnVendorSold;
+
+        /// <summary>Zuletzt empfangenes Sortiment (auch nach Reconnect nutzbar).</summary>
+        public VendorView LastVendor { get; private set; }
+
+        /// <summary>Freundesliste (`friends`).</summary>
+        public event Action<InFriends> OnFriends;
+
         /// <summary>Letzte bekannte Inventarsicht (auch nach Reconnect nutzbar).</summary>
         public Data.InventoryView LastInventory { get; private set; }
 
@@ -70,6 +84,35 @@ namespace Eternia.Net
         /// Module parsen selbst, der NetClient bleibt schlank und stabil.
         /// </summary>
         public event Action<string, string> OnRawDungeonMessage;
+
+        /// <summary>Roh-Nachrichten für Typen ohne eigene Auswertung (Typ + JSON).</summary>
+        public event Action<string, string> OnRawMessage;
+
+        /// <summary>
+        /// Nachrichten, die der Server sendet und die hier bekannt sind, aber
+        /// noch keine eigene Auswertung haben. Sie dürfen **nicht** als
+        /// „unbekannt" geloggt werden — sonst steht in jedem Log eine Wand aus
+        /// Warnungen, und echte Tippfehler fallen nicht mehr auf.
+        /// Vollständigkeit prüft `tools/protocol-parity-tests.mjs`.
+        /// </summary>
+        static readonly HashSet<string> KnownButUnrouted = new HashSet<string>
+        {
+            // Fensterdaten (Service-Panels)
+            "achievements", "bestiary", "contracts", "reputation", "profile",
+            "talents", "sockets", "professions", "bank", "auctions", "auctions_mine",
+            "arena", "arena_queue", "arena_start", "arena_running", "arena_result",
+            "arena_leaderboard", "auction_outbid", "auction_sold", "auction_price",
+            // Gilde
+            "guild", "guild_list", "guild_created", "guild_invite", "guild_bank",
+            "guild_gold", "guild_motd", "guild_notice", "guild_quest", "guild_quests",
+            "guild_quest_done", "guild_roster_changed",
+            // Verlies-Verwaltung (Ereignisse im Verlies laufen über DungeonClient)
+            "dungeon_list", "dungeon_raids", "dungeon_info", "dungeon_created",
+            "dungeon_left", "dungeon_abandoned", "dungeon_progress",
+            "dungeon_lfg_update", "dungeon_collect",
+            // Berufe / Sammeln
+            "gather_nodes", "craft_result"
+        };
 
         /// <summary>Sendet ein beliebiges serialisierbares Nachrichtenobjekt.</summary>
         public void SendMessage(object message) => Send(message);
@@ -209,6 +252,36 @@ namespace Eternia.Net
                 case "group_loot": OnGroupLoot?.Invoke(JsonUtility.FromJson<InGroupLoot>(json)); break;
                 case "mailbox": OnMailbox?.Invoke(JsonUtility.FromJson<InMailbox>(json)); break;
                 case "mailbox_claimed": OnMailboxClaimed?.Invoke(JsonUtility.FromJson<InMailbox>(json)); break;
+                case "vendor":
+                {
+                    var m = JsonUtility.FromJson<InVendor>(json);
+                    if (m?.vendor != null)
+                    {
+                        LastVendor = m.vendor;
+                        OnVendor?.Invoke(m.vendor);
+                    }
+                    break;
+                }
+                case "vendor_bought":
+                {
+                    var m = JsonUtility.FromJson<InVendorBought>(json);
+                    if (m?.inventory != null) { LastInventory = m.inventory; OnInventory?.Invoke(m.inventory); }
+                    if (m?.vendor != null) { LastVendor = m.vendor; OnVendor?.Invoke(m.vendor); }
+                    OnVendorBought?.Invoke(m);
+                    break;
+                }
+                case "vendor_sold":
+                {
+                    var m = JsonUtility.FromJson<InVendorSold>(json);
+                    if (m?.inventory != null) { LastInventory = m.inventory; OnInventory?.Invoke(m.inventory); }
+                    OnVendorSold?.Invoke(m);
+                    break;
+                }
+                case "friends":
+                    // Freundesliste: wird von der Sozial-UI gelesen, hier nur
+                    // weitergereicht (Rohform genügt, kein eigenes Modell nötig).
+                    OnFriends?.Invoke(JsonUtility.FromJson<InFriends>(json));
+                    break;
                 case "error": OnError?.Invoke(JsonUtility.FromJson<InError>(json)); break;
                 case "action_rejected": OnRejected?.Invoke(JsonUtility.FromJson<InRejected>(json)); break;
                 case "pong":
@@ -226,7 +299,6 @@ namespace Eternia.Net
                 case "damaged":
                 case "heal":
                 case "potion":
-                case "equipped":
                 case "anticheat":
                 case "victory":
                 case "player_died":
@@ -235,6 +307,15 @@ namespace Eternia.Net
                     // EventBus verteilt; aktuell bewusst nur geloggt.
                     break;
                 default:
+                    // Nachrichten, die der NetClient nicht selbst auswertet,
+                    // gehen roh an interessierte Module (Dungeon-UI, Gilde,
+                    // Auktion …). Früher landeten sie als „unbekannt" im Log —
+                    // obwohl der Server sie regulär sendet.
+                    if (KnownButUnrouted.Contains(env.t))
+                    {
+                        OnRawMessage?.Invoke(env.t, json);
+                        break;
+                    }
                     Debug.LogWarning("[Net] unbekannter Nachrichtentyp: " + env.t);
                     break;
             }
@@ -287,6 +368,22 @@ namespace Eternia.Net
         public void SendRespawn() => Send(new OutQuest { t = Msg.Respawn });
         public void SendChat(string text, string channel = "world") => Send(new OutChat { text = text, channel = channel });
         public void SendGroupInvite(string name) => Send(new OutGroupInvite { name = name });
+
+        /* --- Händler --- */
+
+        /// <summary>Sortiment anfordern. Antwort: `vendor`.</summary>
+        public void SendVendorView(string vendorId) => Send(new OutVendorView { vendorId = vendorId });
+
+        /// <summary>
+        /// Ware kaufen. Der **Preis wird nicht mitgeschickt** — der Server
+        /// rechnet ihn selbst (Rufrabatt, Sortiment, Gold). Antwort:
+        /// `vendor_bought` oder `action_rejected`.
+        /// </summary>
+        public void SendVendorBuy(string vendorId, string wareId, int amount = 1)
+            => Send(new OutVendorBuy { vendorId = vendorId, wareId = wareId, amount = amount });
+
+        /// <summary>Ware aus dem Beutel verkaufen (Index im Beutel).</summary>
+        public void SendVendorSell(int index, string vendorId) => Send(new OutVendorSell { index = index, vendorId = vendorId });
 
         async void OnDestroy()
         {

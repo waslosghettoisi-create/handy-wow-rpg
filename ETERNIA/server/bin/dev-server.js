@@ -46,6 +46,39 @@ const httpServer = http.createServer((req, res) => {
     return res.end(JSON.stringify(gameRef ? gameRef.stats() : {}));
   }
 
+  // Debug-Schnittstelle für Prüfstände. Nur mit ETERNIA_DEBUG=1 — sie darf
+  // niemals in einem normalen Start erreichbar sein, denn sie setzt Gold.
+  if (url.pathname === '/api/debug' && process.env.ETERNIA_DEBUG === '1') {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 8192) req.destroy(); });
+    req.on('end', () => {
+      let msg = {};
+      try { msg = JSON.parse(body || '{}'); } catch { /* leer */ }
+      const players = gameRef?.zone?.players ? [...gameRef.zone.players.values()] : [];
+      const target = players.find(p => p.name === msg.name) || players[0] || null;
+      if (!target) {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: 'no_player' }));
+      }
+      if (msg.action === 'setGold') {
+        target.gold = Math.max(0, Math.floor(Number(msg.gold) || 0));
+        target.settleDirty = true;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, player: target.name, gold: target.gold }));
+      }
+      if (msg.action === 'state') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({
+          ok: true, player: target.name, gold: target.gold, level: target.level,
+          hp: target.hp, items: (target.inv?.bag || []).filter(Boolean).length
+        }));
+      }
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error: 'unknown_action' }));
+    });
+    return;
+  }
+
   if (url.pathname === '/api/events') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(recentEvents));
@@ -112,6 +145,11 @@ const game = createGameServer({
     if (recentEvents.length > MAX_EVENTS) recentEvents.pop();
   }
 });
+
+// Nur für Prüfstände im selben Prozess (`tools/headless-boot.mjs`): ohne diese
+// Referenz käme ein Test nicht an die Serverfigur, und ein Kaufversuch mit
+// clientseitig gesetztem Gold würde zu Recht scheitern.
+globalThis.__eterniaServer = game;
 gameRef = game;
 
 httpServer.listen(port, '0.0.0.0', () => {

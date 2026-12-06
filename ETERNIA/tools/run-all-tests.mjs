@@ -23,10 +23,12 @@ const suites = [
   { name: 'Gilden/Bank/Quest (guild-tests.js)', cmd: 'node', args: ['tests/guild-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Erfolge/Bestiary (achievement-tests.js)', cmd: 'node', args: ['tests/achievement-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Bank/Auktionen (economy-tests.js)', cmd: 'node', args: ['tests/economy-tests.js'], cwd: path.join(ROOT, 'server') },
+  { name: 'Händler/Kauf/Verkauf (vendor-tests.js)', cmd: 'node', args: ['tests/vendor-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Arena/PvP (arena-tests.js)', cmd: 'node', args: ['tests/arena-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Formel-Parität C#↔JS (verify-formulas.mjs)', cmd: 'node', args: ['tools/verify-formulas.mjs'], cwd: ROOT },
   { name: 'Dungeon-Protokoll-Parität C#↔Server (dungeon-protocol-tests.mjs)', cmd: 'node', args: ['tools/dungeon-protocol-tests.mjs'], cwd: ROOT },
   { name: 'Client-Logik/Attribut-Parität (csharp-logic-tests.mjs)', cmd: 'node', args: ['tools/csharp-logic-tests.mjs'], cwd: ROOT },
+  { name: 'Protokoll-Parität Kern/Händler (protocol-parity-tests.mjs)', cmd: 'node', args: ['tools/protocol-parity-tests.mjs'], cwd: ROOT },
   { name: 'C#-Strukturprüfung (lint-csharp.mjs)', cmd: 'node', args: ['tools/lint-csharp.mjs'], cwd: ROOT },
   { name: 'Browserstart im Prüfstand (headless-boot.mjs)', cmd: 'node', args: ['tools/headless-boot.mjs'], cwd: ROOT }
 ];

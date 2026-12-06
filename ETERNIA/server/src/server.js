@@ -22,6 +22,7 @@ import { DungeonManager } from './dungeons/instances.js';
 import { DIFFICULTIES, DIFFICULTY_ORDER } from './dungeons/definitions.js';
 import { CONTENT, CONTENT_ORDER, contentListEntry, contentOf, isRaid } from './dungeons/content.js';
 import { professionView } from './professions.js';
+import { vendorView, buy as vendorBuy, sellPriceOf, VENDORS } from './vendors.js';
 import { GuildManager } from './guild-manager.js';
 import { GUILD_RULES } from './guilds.js';
 import {
@@ -548,6 +549,59 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         const res = zone.invDrop(p, Number(msg.index));
         if (!res.ok) send(ws, reject('inv_drop', res));
         return;
+      }
+
+      /* --- Händler --- */
+      case 'vendor_view': {
+        const p = requirePlayer(ws); if (!p) return;
+        const view = vendorView(p, String(msg.vendorId || ''));
+        if (!view) return send(ws, reject('vendor_view', { reason: 'unknown_vendor' }));
+        return send(ws, { t: 'vendor', vendor: view });
+      }
+
+      case 'vendor_buy': {
+        const p = requirePlayer(ws); if (!p) return;
+        const res = vendorBuy(
+          p,
+          {
+            vendorId: String(msg.vendorId || ''),
+            wareId: String(msg.wareId || msg.itemId || ''),
+            amount: Number(msg.amount || 1)
+          },
+          { addToInventory: (item) => addItem(p.inv, item) }
+        );
+        if (!res.ok) return send(ws, reject('vendor_buy', res));
+        p.settleDirty = true;
+        // Antwort enthält den neuen Stand: Gold, Inventar und das Sortiment
+        // (damit „kaufbar" im Fenster sofort stimmt).
+        return send(ws, {
+          t: 'vendor_bought',
+          vendorId: res.vendor,
+          item: res.item,
+          count: res.count,
+          price: res.price,
+          total: res.total,
+          gold: res.gold,
+          vendor: vendorView(p, res.vendor),
+          inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }),
+          you: zone.selfView(p)
+        });
+      }
+
+      case 'vendor_sell': {
+        const p = requirePlayer(ws); if (!p) return;
+        // Verkaufen läuft über dieselbe Regel wie überall (`zone.invSell`);
+        // hier wird nur zusätzlich der neue Stand zurückgeschickt.
+        const res = zone.invSell(p, Number(msg.index));
+        if (!res.ok) return send(ws, reject('vendor_sell', res));
+        return send(ws, {
+          t: 'vendor_sold',
+          gold: p.gold,
+          amount: res.amount,
+          vendorId: String(msg.vendorId || ''),
+          inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }),
+          you: zone.selfView(p)
+        });
       }
 
       case 'inv_sell': {

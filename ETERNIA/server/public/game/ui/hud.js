@@ -436,6 +436,18 @@ export class Hud {
      Fertigkeiten
      --------------------------------------------------------- */
 
+  /**
+   * Tastenbeschriftung der Leiste setzen (leerer Text = kein Kürzel).
+   * Wird von `main.js#rebuildAbilities` aufgerufen, damit Taste und Wirkung
+   * zusammenpassen — die Leiste zeigt acht Felder, der Server kennt vier.
+   */
+  setAbilityKeys(keys) {
+    for (let i = 0; i < this.abilityNodes.length; i++) {
+      const keyEl = this.abilityNodes[i].querySelector('.ability-key');
+      if (keyEl) keyEl.textContent = keys[i] ?? '';
+    }
+  }
+
   setAbilities(list) {
     this.abilities = list;
     for (let i = 0; i < ABILITY_SLOTS; i++) {

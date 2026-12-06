@@ -6,7 +6,12 @@
   "description": "ETERNIA autoritativer Zonen-Server (Node.js + ws + SQLite)",
   "scripts": {
     "start": "node bin/start.js",
-    "test": "node tests/run-tests.js"
+    "test": "node tests/run-tests.js",
+    "test:inventory": "node tests/inventory-tests.js",
+    "test:dungeon": "node tests/dungeon-tests.js",
+    "test:raid": "node tests/raid-tests.js",
+    "test:vendor": "node tests/vendor-tests.js",
+    "test:all": "node ../tools/run-all-tests.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

@@ -159,6 +159,23 @@ const INTENTS = {
     fn: m => ({ t: 'socket_remove', uid: m.uid, socketIndex: m.index })
   },
 
+  /* --- Händler --- */
+  vendorView: { t: 'vendor_view', map: { vendorId: 'vendorId' } },
+  buyItem: {
+    t: 'vendor_buy',
+    map: { vendorId: 'vendorId', wareId: 'itemId', amount: 'amount' },
+    fn: m => ({
+      t: 'vendor_buy',
+      vendorId: String(m.vendorId || ''),
+      wareId: String(m.wareId || m.itemId || ''),
+      amount: Math.max(1, Math.min(20, Math.round(m.amount || 1)))
+    })
+  },
+  sellToVendor: {
+    t: 'vendor_sell',
+    fn: m => ({ t: 'vendor_sell', index: m.slotIndex ?? m.index, vendorId: m.vendorId || '' })
+  },
+
   /* --- Berufe --- */
   professionsView: { t: 'profession_view' },
   learnProfession: { t: 'profession_learn', map: { profession: 'profession' } },
@@ -246,7 +263,6 @@ const INTENTS = {
 /** Absichten ohne Servergegenstück — ehrlich sagen statt still schlucken. */
 const INTENT_MISSING = {
   abandonQuest: 'Aufträge lassen sich derzeit nicht aufgeben.',
-  buyItem: 'Dieser Händler hat noch keinen Warenkorb am Server.',
   friendAdd: 'Freundeslisten sind noch nicht freigeschaltet.',
   setWaypoint: 'Wegpunkte sind nur auf der Karte sichtbar.'
 };
@@ -276,6 +292,7 @@ const KNOWN_TYPES = new Set([
   /* Sammeln */
   'contracts', 'contract_progress', 'contract_complete', 'reputation', 'reputation_tier',
   'achievements', 'achievement', 'bestiary', 'profile', 'talents', 'sockets',
+  'vendor', 'vendor_bought', 'vendor_sold',
   'professions', 'profession_rank', 'gather_nodes', 'gather_result', 'craft_result',
   /* Verlies */
   'dungeon_list', 'dungeon_info', 'dungeon_created', 'dungeon_room', 'dungeon_progress',
@@ -571,6 +588,7 @@ class Game {
     this.bankExpansions = 0;
     this.bankCapacity = 60;
     this.friends = [];
+    this.vendorStock = null;
     this.auctions = [];
     this.myAuctions = [];
     this.myBids = [];
@@ -802,6 +820,28 @@ class Game {
 
     /* --- Inventar --- */
     net.on('inventory', (msg) => this.setInventory(msg.inventory));
+
+    /* --- Händler --- */
+    net.on('vendor', (msg) => {
+      this.vendorStock = msg.vendor || null;
+      // Das Händlerfenster liegt unter `vendor-<npcId>`, nicht unter `vendor`.
+      // Es wird über das offene Fenster gesucht — und nur, wenn eines offen
+      // ist; sonst würde hier ein leeres Fenster erzeugt.
+      this.openVendorPanel?.()?.onVendorView?.(msg.vendor);
+    });
+    net.on('vendor_bought', (msg) => {
+      if (msg.inventory) this.setInventory(msg.inventory);
+      if (msg.you) this.player = mergePlayer(this.player, msg.you);
+      else if (Number.isFinite(msg.gold) && this.player) this.player.gold = msg.gold;
+      this.vendorStock = msg.vendor || this.vendorStock;
+      this.openVendorPanel?.()?.onBought?.(msg);
+    });
+    net.on('vendor_sold', (msg) => {
+      if (msg.inventory) this.setInventory(msg.inventory);
+      if (msg.you) this.player = mergePlayer(this.player, msg.you);
+      else if (Number.isFinite(msg.gold) && this.player) this.player.gold = msg.gold;
+      this.openVendorPanel?.()?.onSold?.(msg);
+    });
     net.on('inventory_filter', () => this.refresh('inventory'));
     net.on('equipped', (msg) => {
       if (msg.stats && this.player) this.player.stats = { ...this.player.stats, ...msg.stats };
@@ -1869,11 +1909,18 @@ class Game {
    * Leiste: Platz 0 ist der Grundangriff, 1–3 sind die Klassenskills
    * (Serverslots 0–2), 4 ist die Talentfähigkeit (Serverslot 3).
    */
+  /**
+   * Leistenfeld auslösen. Die Zuordnung steht in `rebuildAbilities` —
+   * Feld 6/7 sind Tränke (kein Servernummer), Feld 8 ist leer.
+   */
   castSlot(index) {
     if (!this.inWorld) return;
     if (this.player?.dead) { toast('Tot kämpft es sich schlecht.', 'warn'); return; }
     if (index === 0) { this.attackNearest(); return; }
-    const serverSlot = index - 1;
+    if (index === 5) { this.usePotion('hp'); return; }
+    if (index === 6) { this.usePotion('mp'); return; }
+    if (index === 7) return;                     // Feld 8 ist absichtlich leer
+    const serverSlot = index - 1;                // 1..4 → 0..3
     if (serverSlot > 3) return;
     this.playerController?.triggerAttack();
     this.net.skill(serverSlot);
@@ -1926,6 +1973,29 @@ class Game {
    * Datensatz in `NPCS` steht; fehlt sie, bleibt der Dialog aus und das wäre
    * ein stiller Fehlschlag, deshalb die Rückmeldung.
    */
+  /** Händlerfenster öffnen und Sortiment vom Server holen. */
+  openVendor(npc) {
+    if (!npc?.id) return;
+    this.sendAction({ type: 'vendorView', vendorId: npc.id });
+    this.ui.openVendor(npc);
+  }
+
+  /**
+   * Das gerade offene Händlerfenster (oder `null`).
+   *
+   * Händlerfenster liegen pro NPC unter `vendor-<id>`; ein einfaches
+   * `ui.get('vendor')` würde stattdessen ein neues, leeres Fenster anlegen
+   * („Unbekanntes Fenster: vendor").
+   */
+  openVendorPanel() {
+    const instances = this.ui?.instances;
+    if (!instances) return null;
+    for (const [id, panel] of instances) {
+      if (String(id).startsWith('vendor-') && panel?.open) return panel;
+    }
+    return null;
+  }
+
   openNpc(actor) {
     const npc = actor?.npc || actor;
     const npcId = npc?.id;
@@ -2286,21 +2356,37 @@ class Game {
   }
 
   /** Fertigkeitenleiste neu aufbauen (Klassenwahl, Talent gelernt). */
+  /**
+   * Fähigkeitsleiste füllen — nach der Belegung des **Servers**.
+   *
+   * Der Server kennt vier Slots (`useSkill`: 0–2 = Klassenfähigkeiten,
+   * 3 = Talentfähigkeit). Die Leiste zeigt acht Felder; die letzten drei sind
+   * bewusst leer, damit keine Taste etwas anderes tut, als sie anzeigt:
+   *
+   *   1 Angriff        → `castSlot(0)`  = Taste 1
+   *   2–4 Klasse       → `castSlot(1..3)` = Server-Slots 0–2
+   *   5 Talent         → `castSlot(4)`  = Server-Slot 3
+   *   6 Heiltrank (H)  → `usePotion('hp')`, keine Servernummer
+   *   7 Manatrank (J)  → `usePotion('mp')`, keine Servernummer
+   *   8 leer           – wirklich leer, nicht nur unsichtbar
+   */
   rebuildAbilities() {
     const cls = this.player?.class || 'warrior';
-    const skills = classSkills(cls).slice(0, 3).map(s => ({
-      icon: s.icon, name: s.name, cost: s.cost, desc: s.desc, usable: true
+    const skills = classSkills(cls).slice(0, 3).map((s, i) => ({
+      icon: s.icon, name: s.name, cost: s.cost, desc: `${s.desc || ''} (Taste ${i + 2})`, usable: true
     }));
     const talent = (this.player?.talentActives || [])[0];
-    const basic = { icon: '⚔', name: 'Angriff', cost: 0, desc: 'Schlägt das Ziel vor dir.' };
+    const basic = { icon: '⚔', name: 'Angriff', cost: 0, desc: 'Schlägt das Ziel vor dir (Taste 1).' };
     const talentSlot = talent
-      ? { icon: talent.icon || '🌳', name: talent.name, cost: talent.cost || 0, desc: 'Talentfähigkeit (Taste 5)' }
-      : { icon: '🌳', name: 'Talentfähigkeit', cost: 0, desc: 'Erst über den Talentbaum freischalten.' };
+      ? { icon: talent.icon || '🌳', name: talent.name, cost: talent.cost || 0, desc: `Talentfähigkeit (Taste 5)` }
+      : { icon: '🌳', name: 'Talentfähigkeit', cost: 0, desc: 'Erst über den Talentbaum freischalten (Taste 5).', usable: false };
     const potions = [
-      { icon: '🧪', name: 'Heiltrank (H)', cost: 0, desc: `${this.player?.potions?.hp ?? 0} übrig` },
-      { icon: '💙', name: 'Manatrank (J)', cost: 0, desc: `${this.player?.potions?.mp ?? 0} übrig` }
+      { icon: '🧪', name: 'Heiltrank', cost: 0, desc: 'Heiltrank trinken (Taste H). Übrig: ' + (this.player?.potions?.hp ?? 0) },
+      { icon: '💙', name: 'Manatrank', cost: 0, desc: 'Manatrank trinken (Taste J). Übrig: ' + (this.player?.potions?.mp ?? 0) }
     ];
     this.hud.setAbilities([basic, ...skills, talentSlot, ...potions]);
+    // Die Tastenbeschriftung der Leiste an die echte Belegung anpassen.
+    this.hud.setAbilityKeys?.(['1', '2', '3', '4', '5', 'H', 'J', '']);
   }
 
   /**
@@ -2561,6 +2647,9 @@ class Game {
       level_too_low: `Stufe ${msg.required ?? '?'} nötig.`,
       difficulty_too_low: `Diese Schwierigkeit ab Stufe ${msg.required ?? '?'}.`,
       not_enough_gold: `Es fehlen ${fmtNumber(msg.cost || 0)} Gold.`,
+      unknown_vendor: 'Dieser Händler führt nichts.',
+      unknown_ware: 'Diese Ware führt der Händler nicht.',
+      bad_amount: 'Ungültige Menge.',
       already_in_instance: 'Du bist schon in einem Verlies.',
       already_in_match: 'Du bist schon im Arenamatch.',
       not_in_guild: 'Du bist in keiner Gilde.',

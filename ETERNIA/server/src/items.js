@@ -128,6 +128,18 @@ export const STACKABLES = {
   bone_dust: { defId: 'bone_dust', name: 'Knochenstaub', kind: 'material', rarity: 'common', stackSize: 20, baseValue: 5, iconId: 'mat_dust', description: 'Zermahlene Knochen aus den Ruinen.' },
   soul_essence: { defId: 'soul_essence', name: 'Seelenessenz', kind: 'material', rarity: 'rare', stackSize: 20, baseValue: 18, iconId: 'mat_essence', description: 'Kalte Essenz, die in den Fingern kribbelt.' },
   // Verbrauch
+  // Handelsware (Kramladen, Taverne, Tempel, Schmied) — siehe vendors.js
+  bread: { defId: 'bread', name: 'Fladenbrot', kind: 'consumable', rarity: 'common', stackSize: 20, baseValue: 3, iconId: 'food_bread', description: 'Trocken, aber es sättigt und schließt kleine Wunden.', use: { healFlat: 12 } },
+  waterskin: { defId: 'waterskin', name: 'Wasserschlauch', kind: 'consumable', rarity: 'common', stackSize: 10, baseValue: 4, iconId: 'food_water', description: 'Moorwasser, gefiltert. Angeblich.', use: { manaFlat: 10 } },
+  torch: { defId: 'torch', name: 'Fackel', kind: 'consumable', rarity: 'common', stackSize: 20, baseValue: 6, iconId: 'tool_torch', description: 'Brennt eine Stunde. In den Katakomben überlebenswichtig.' },
+  rope: { defId: 'rope', name: 'Seil', kind: 'material', rarity: 'common', stackSize: 5, baseValue: 12, iconId: 'tool_rope', description: 'Zwanzig Meter Hanf. Für Fallen und Abgründe.' },
+  repair_kit: { defId: 'repair_kit', name: 'Reparaturset', kind: 'consumable', rarity: 'common', stackSize: 5, baseValue: 30, iconId: 'tool_kit', description: 'Setzt die Haltbarkeit aller angelegten Teile zurück.', use: { repairAll: true } },
+  whetstone: { defId: 'whetstone', name: 'Wetzstein', kind: 'consumable', rarity: 'common', stackSize: 10, baseValue: 15, iconId: 'tool_stone', description: 'Schärft die Waffe. Repariert sie vollständig.', use: { repairWeapon: true } },
+  antidote: { defId: 'antidote', name: 'Gegengift', kind: 'consumable', rarity: 'common', stackSize: 10, baseValue: 18, iconId: 'pot_green', description: 'Entfernt Gift und Schwäche.', use: { cleanse: true } },
+  herb_silberblatt: { defId: 'herb_silberblatt', name: 'Silberblatt', kind: 'material', rarity: 'common', stackSize: 20, baseValue: 9, iconId: 'herb_silver', description: 'Heilkraut. Grundstoff der Alchemie.' },
+  ale: { defId: 'ale', name: 'Krug Bier', kind: 'consumable', rarity: 'common', stackSize: 10, baseValue: 5, iconId: 'food_ale', description: 'Macht mutig. Und unvorsichtig.', use: { healFlat: 6 } },
+  stew: { defId: 'stew', name: 'Eintopf', kind: 'consumable', rarity: 'common', stackSize: 5, baseValue: 10, iconId: 'food_stew', description: 'Sättigt für eine Stunde und heilt 40 Leben.', use: { healFlat: 40 } },
+  holy_water: { defId: 'holy_water', name: 'Weihwasser', kind: 'consumable', rarity: 'uncommon', stackSize: 10, baseValue: 22, iconId: 'pot_holy', description: 'Heilt und reinigt zugleich.', use: { healPercent: 0.20, cleanse: true } },
   elixir_regen: { defId: 'elixir_regen', name: 'Elixier der Regeneration', kind: 'consumable', rarity: 'uncommon', stackSize: 10, baseValue: 12, iconId: 'pot_heal', description: 'Stellt beim Trinken 30 % des maximalen Lebens wieder her.', use: { healPercent: 0.30 } },
   elixir_mana: { defId: 'elixir_mana', name: 'Elixier des Manas', kind: 'consumable', rarity: 'uncommon', stackSize: 10, baseValue: 12, iconId: 'pot_mana', description: 'Stellt beim Trinken 40 % des maximalen Manas wieder her.', use: { manaPercent: 0.40 } }
 };

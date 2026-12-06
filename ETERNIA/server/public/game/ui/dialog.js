@@ -154,7 +154,10 @@ export class DialogController {
 
     if (npc.shop) {
       this.addOption(`🛒 Handeln (${shopLabel(npc.shop.kind)})`, () => {
-        this.game.ui.openVendor(npc);
+        // Über `game.openVendor`: das fordert das Sortiment beim Server an
+        // (`vendor_view`) und öffnet dann das Fenster. Ein direkter Aufruf von
+        // `ui.openVendor` würde Preise ohne Serverdeckung anzeigen.
+        this.game.openVendor(npc);
         this.say('Schau dich um. Alles hat seinen Preis, auch das Gute.', () => this.showMainOptions());
       });
     }

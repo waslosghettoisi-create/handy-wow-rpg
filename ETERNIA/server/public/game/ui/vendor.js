@@ -18,6 +18,8 @@ export class VendorPanel extends Panel {
     this.buyback = [];
     this.tab = 'buy';
     this.setTitle(`${npc?.name || 'Händler'} — ${KIND_LABEL[npc?.shop?.kind] || 'Handel'}`);
+    /** erst nach `vendor_view` sind Sortiment und Preise verbindlich */
+    this.atServer = false;
   }
 
   render() {
@@ -78,7 +80,14 @@ export class VendorPanel extends Panel {
       col.appendChild(el('p.hint', {}, text('Dieser Händler hat gerade nichts.')));
     }
     for (const id of stock) {
-      const item = ITEMS[id];
+      // Sortiment und Preis kommen vom Server (`vendor_view`), sobald er
+      // geantwortet hat. Die Clientliste bleibt nur der Platzhalter, bis das
+      // Fenster die erste Antwort hat — sonst zeigt es Preise, die niemand
+      // verlangt.
+      const fromServer = (this.game.vendorStock?.stock || []).find(s => s.id === id);
+      const item = fromServer
+        ? { ...(ITEMS[id] || {}), ...fromServer, id }
+        : ITEMS[id];
       if (!item) continue;
       const row = el('div.vendor-row');
       row.appendChild(el('span.vendor-icon', {}, text(item.icon || '◆')));
@@ -120,23 +129,47 @@ export class VendorPanel extends Panel {
     return col;
   }
 
+  /* ---------------------------------------------------------
+     Antworten des Servers
+     --------------------------------------------------------- */
+
+  /** `vendor` / `vendor_view`: neues Sortiment, Preise und Rufrabatt. */
+  onVendorView(view) {
+    if (!view || (this.npc && view.id && view.id !== this.npc.id)) return;
+    this.atServer = true;
+    if (this.open) this.render();
+  }
+
+  /** `vendor_bought`: Ware liegt im Beutel, Gold ist abgebucht. */
+  onBought(msg) {
+    this.game.audio?.sfx('coin');
+    const name = msg.item?.name || 'Ware';
+    toast(`${name}${msg.count > 1 ? ' ×' + msg.count : ''} gekauft für ${fmtNumber(msg.total || msg.price || 0)} Gold.`, 'ok');
+    this.render();
+  }
+
+  /** `vendor_sold`: Verkauf bestätigt. */
+  onSold(msg) {
+    this.game.audio?.sfx('coin');
+    toast(`Verkauft für ${fmtNumber(msg.amount || 0)} Gold.`, 'ok');
+    this.render();
+  }
+
   buy(item) {
     const cost = this.price(item);
     if ((this.game.player?.gold || 0) < cost) {
       toast('Nicht genug Gold.', 'warn');
       return;
     }
-    this.game.sendAction({ type: 'buyItem', vendorId: this.npc.id, itemId: item.id, amount: 1 });
-    this.game.ui.audio.sfx('coin');
+    this.game.sendAction({ type: 'buyItem', vendorId: this.npc.id, itemId: item.id, amount: this.quantity || 1 });
   }
 
   sell(item) {
-    const gain = this.sellPrice(item);
+    // Für den Rückkauf-Zettel — der echte Erlös steht in `vendor_sold`.
     this.buyback.unshift({ ...item, boughtAt: Date.now() });
     if (this.buyback.length > 5) this.buyback.pop();
-    this.game.sendAction({ type: 'sellItem', slotIndex: item.slotIndex, vendorId: this.npc.id });
-    toast(`${item.name} für ${fmtNumber(gain)} Gold verkauft.`, 'info');
-    this.game.ui.audio.sfx('coin');
-    this.render();
+    this.game.sendAction({ type: 'sellToVendor', slotIndex: item.slotIndex, vendorId: this.npc.id });
+    // Die Bestätigung kommt vom Server (`vendor_sold`) — erst dann ist das Gold
+    // wirklich da. Vorher wurde der Verkauf gemeldet, bevor er stattfand.
   }
 }

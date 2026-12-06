@@ -47,6 +47,40 @@ namespace Eternia.Net
         public const string GroupLeave = "group_leave";
         public const string FriendAdd = "friend_add";
         public const string Ping = "ping";
+        public const string VendorView = "vendor_view";
+        public const string VendorBuy = "vendor_buy";
+        public const string VendorSell = "vendor_sell";
+    }
+
+    /* ---------- Händler ---------- */
+    /// <summary>Eine Zeile im Sortiment (Serverform aus vendors.js#vendorView).</summary>
+    [Serializable] public class VendorStockEntry
+    {
+        public string id;
+        public string name;
+        public string icon;
+        public string description;
+        public string type;
+        public string rarity;
+        public int stackSize;
+        public int basePrice;
+        public float discount;
+        public int price;
+        public bool affordable;
+        public long count;
+        public string itemId;
+    }
+
+    /// <summary>Sortiment eines Händlers.</summary>
+    [Serializable] public class VendorView
+    {
+        public string id;
+        public string name;
+        public string kind;
+        public string faction;
+        public long reputation;
+        public long gold;
+        public List<VendorStockEntry> stock;
     }
 
     /* ---------- Client -> Server ---------- */
@@ -71,6 +105,9 @@ namespace Eternia.Net
     [Serializable] public class OutChat { public string t = Msg.Chat; public string channel = "world"; public string text; }
     [Serializable] public class OutGroupInvite { public string t = Msg.GroupInvite; public string name; }
     [Serializable] public class OutName { public string t; public string name; }
+    [Serializable] public class OutVendorView { public string t = Msg.VendorView; public string vendorId; }
+    [Serializable] public class OutVendorBuy { public string t = Msg.VendorBuy; public string vendorId; public string wareId; public int amount; }
+    [Serializable] public class OutVendorSell { public string t = Msg.VendorSell; public int index; public string vendorId; }
 
     /* ---------- Server -> Client ---------- */
     [Serializable] public class InWelcome { public string t; public string token; public AccountInfo account; }
@@ -150,6 +187,35 @@ namespace Eternia.Net
 
     /* ---------- Inventar ---------- */
     [Serializable] public class InInventory { public string t; public Data.InventoryView inventory; }
+
+    /* ---------- Händler (Server → Client) ---------- */
+    [Serializable] public class InVendor { public string t; public VendorView vendor; }
+
+    [Serializable] public class InVendorBought
+    {
+        public string t;
+        public string vendorId;
+        public Data.ItemData item;
+        public int count;
+        public int price;
+        public int total;
+        public long gold;
+        public VendorView vendor;
+        public Data.InventoryView inventory;
+        public Data.SelfView you;
+    }
+
+    [Serializable] public class InVendorSold
+    {
+        public string t;
+        public string vendorId;
+        public long amount;
+        public long gold;
+        public Data.InventoryView inventory;
+        public Data.SelfView you;
+    }
+
+    [Serializable] public class InFriends { public string t; public List<string> friends; }
 
     [Serializable] public class InItemEvent
     {
