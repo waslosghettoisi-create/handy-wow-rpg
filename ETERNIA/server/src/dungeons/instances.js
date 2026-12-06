@@ -14,8 +14,11 @@
  * autoritative Schadens- und Lootstelle.
  */
 
-import { DUNGEONS, BOSS_TEMPLATES, TRAP_TYPES, DIFFICULTIES } from './definitions.js';
-import { scaleMob, scaleBoss, completionReward, bossLootPlan } from './scaling.js';
+import { TRAP_TYPES, DIFFICULTIES } from './definitions.js';
+import { CONTENT, bossOf, mobOf, kindOf, bossChainOf } from './content.js';
+import {
+  scaleMob, scaleBoss, completionReward, bossLootPlan, raidBossLootPlan, raidBossReward
+} from './scaling.js';
 import { BossController } from './bosses.js';
 import { makeEquipment } from '../items.js';
 import { rollLoot } from '../inventory.js';
@@ -29,7 +32,7 @@ const CLEANUP_AFTER_CLEAR = 120; // Sekunden, die eine abgeschlossene Instanz be
 
 export class DungeonInstance {
   constructor({ id = null, dungeonId, difficulty = 'normal', leaderCharId = null, world, rng = Math.random, manager = null }) {
-    const def = DUNGEONS[dungeonId];
+    const def = CONTENT[dungeonId];
     if (!def) throw new Error('unknown_dungeon');
     const diff = DIFFICULTIES[difficulty];
     if (!diff) throw new Error('unknown_difficulty');
@@ -37,6 +40,10 @@ export class DungeonInstance {
     this.id = id || `di${instSeq++}`;
     this.dungeonId = dungeonId;
     this.def = def;
+    this.kind = def.kind === 'raid' ? 'raid' : 'dungeon';
+    this.bossChain = bossChainOf(dungeonId);   // Raid: mehrere Bosse, Dungeon: genau einer
+    this.bossIndex = 0;                        // welcher Boss der Kette gerade aktiv ist
+    this.defeatedBosses = [];                  // Namen der besiegten Bosse (für Anzeige/Persistenz)
     this.difficulty = difficulty;
     this.diff = diff;
     this.leaderCharId = leaderCharId;
@@ -70,7 +77,9 @@ export class DungeonInstance {
   /* ================= MITGLIEDER ================= */
 
   addMember(player, { leader = false } = {}) {
-    if (this.members.size >= this.maxGroupSize) return { ok: false, reason: 'instance_full' };
+    if (this.members.size >= this.maxGroupSize) {
+      return { ok: false, reason: 'instance_full', max: this.maxGroupSize };
+    }
     if (player.level < this.def.minLevel) {
       return { ok: false, reason: 'level_too_low', required: this.def.minLevel, level: player.level };
     }
@@ -139,10 +148,27 @@ export class DungeonInstance {
 
   /* ================= LEBENSZYKLUS ================= */
 
+  /** Kleinste erlaubte Gruppengröße (Raid: exakt 10 oder 20, Dungeon: 1). */
+  get minGroupSize() {
+    return Math.min(...this.def.groupSizes);
+  }
+
+  /** Ist die aktuelle Mitgliederzahl für diesen Inhalt zulässig? */
+  isValidGroupSize(n = this.members.size) {
+    return this.def.groupSizes.includes(n);
+  }
+
   start() {
     if (this.status === 'active') return { ok: false, reason: 'already_started' };
     if (this.members.size === 0) return { ok: false, reason: 'no_members' };
     if (!this.allReady()) return { ok: false, reason: 'not_all_ready' };
+    // Raids haben feste Größen (10/20): eine halbe Gruppe startet nicht.
+    if (!this.isValidGroupSize()) {
+      return {
+        ok: false, reason: 'invalid_group_size',
+        required: this.def.groupSizes, members: this.members.size
+      };
+    }
     this.status = 'active';
     this.spawnRoom(0);
     this.emit({ t: 'dungeon_started', instanceId: this.id, dungeon: this.def.id, difficulty: this.difficulty, room: this.roomView() });
@@ -160,7 +186,8 @@ export class DungeonInstance {
     for (const group of room.mobs) {
       for (let n = 0; n < group.count; n++) {
         const tpl = scaleMob(
-          MOB_TEMPLATE(group.type), this.difficulty, this.members.size, this.def.recommendedLevel
+          MOB_TEMPLATE(group.type), this.difficulty, this.members.size,
+          this.def.recommendedLevel, this.kind
         );
         const angle = (i / 5) * Math.PI - Math.PI / 2;
         const mob = {
@@ -216,7 +243,7 @@ export class DungeonInstance {
       return true;
     }
 
-    // Letzter Raum leer → Boss erscheint
+    // Letzter Raum leer → aktueller Boss der Kette erscheint
     if (!this.boss) {
       this.spawnBoss();
       return true;
@@ -225,8 +252,12 @@ export class DungeonInstance {
   }
 
   spawnBoss() {
-    const tpl = BOSS_TEMPLATES[this.def.bossKey];
-    const scaled = scaleBoss(tpl, this.difficulty, this.members.size, this.def.recommendedLevel);
+    const bossKey = this.bossChain[this.bossIndex] || this.def.bossKey;
+    const tpl = bossOf(bossKey);
+    if (!tpl) throw new Error('unknown_boss:' + bossKey);
+    const scaled = scaleBoss(
+      tpl, this.difficulty, this.members.size, this.def.recommendedLevel, this.kind
+    );
     const arena = this.def.bossArena;
     const boss = {
       kind: 'mob',
@@ -258,7 +289,10 @@ export class DungeonInstance {
       enrageAt: scaled.enrageAt,
       enraged: false,
       summonInterval: scaled.summonInterval,
-      addKind: scaled.adds
+      addKind: scaled.adds,
+      bossKey,
+      bossIndex: this.bossIndex,
+      bossCount: this.bossChain.length
     };
     this.mobs.set(boss.id, boss);
     this.world.enemies.set(boss.id, boss);
@@ -268,7 +302,8 @@ export class DungeonInstance {
     });
     this.emit({
       t: 'dungeon_boss_spawn', instanceId: this.id, boss: this.bossController.view(),
-      arena: this.def.bossArena
+      arena: this.def.bossArena,
+      kind: this.kind, bossIndex: this.bossIndex, bossCount: this.bossChain.length
     });
     return boss;
   }
@@ -281,7 +316,9 @@ export class DungeonInstance {
     const spawned = [];
     for (let i = 0; i < count; i++) {
       const type = kinds[Math.floor(this.rng() * kinds.length)];
-      const tpl = scaleMob(MOB_TEMPLATE(type), this.difficulty, this.members.size, this.def.recommendedLevel);
+      const tpl = scaleMob(
+        MOB_TEMPLATE(type), this.difficulty, this.members.size, this.def.recommendedLevel, this.kind
+      );
       const angle = this.rng() * Math.PI * 2;
       const mob = {
         kind: 'mob',
@@ -409,12 +446,48 @@ export class DungeonInstance {
     this.emit({
       t: 'dungeon_kill', instanceId: this.id, enemyId: enemy.id, name: enemy.name,
       boss: isBoss, xp: xpEach, gold: goldTotal, drops: drops.slice(0, 20),
-      room: this.roomView()
+      room: this.roomView(),
+      bossIndex: isBoss ? this.bossIndex : undefined,
+      bossCount: isBoss ? this.bossChain.length : undefined
     });
 
-    if (isBoss) this.complete();
+    if (isBoss) this.onBossDefeated(enemy);
     else this.checkRoomCleared();
     return { ok: true, drops, xp: xpEach, gold: goldTotal };
+  }
+
+  /**
+   * Ein Boss ist gefallen.
+   *  - Dungeon: der einzige Boss → Instanz abgeschlossen.
+   *  - Raid:    Zwischenboss → nächster Raumblock und nächster Boss;
+   *             Endboss → Instanz abgeschlossen.
+   * Das ist der einzige Unterschied zwischen Dungeon und Raid im Ablauf.
+   */
+  onBossDefeated(enemy) {
+    const isFinal = this.bossIndex >= this.bossChain.length - 1;
+    if (!isFinal) {
+      this.defeatedBosses.push(enemy.name);
+      this.bossIndex++;
+      this.boss = null;
+      this.bossController = null;
+      this.groundEffects = [];
+      this.emit({
+        t: 'dungeon_boss_down', instanceId: this.id,
+        name: enemy.name, bossIndex: this.bossIndex - 1, bossCount: this.bossChain.length,
+        nextBoss: true, defeated: [...this.defeatedBosses]
+      });
+      // Nächster Raumblock; ist der Inhalt erschöpft, erscheint direkt der nächste Boss
+      if (this.roomIndex + 1 < this.def.rooms.length) this.spawnRoom(this.roomIndex + 1);
+      else this.spawnBoss();
+      return;
+    }
+    this.defeatedBosses.push(enemy.name);
+    this.emit({
+      t: 'dungeon_boss_down', instanceId: this.id,
+      name: enemy.name, bossIndex: this.bossIndex, bossCount: this.bossChain.length,
+      nextBoss: false, defeated: [...this.defeatedBosses]
+    });
+    this.complete();
   }
 
   rollGold(enemy) {
@@ -435,7 +508,9 @@ export class DungeonInstance {
   }
 
   rollBossItems(player, enemy) {
-    const plan = bossLootPlan(this.def, this.difficulty);
+    const plan = this.kind === 'raid'
+      ? raidBossLootPlan(this.def, this.difficulty, this.bossIndex, this.bossChain.length)
+      : bossLootPlan(this.def, this.difficulty);
     const items = [];
     for (const entry of plan) {
       const it = makeEquipment(Math.max(1, this.def.recommendedLevel + 2), {
@@ -538,8 +613,10 @@ export class DungeonInstance {
     this.groundEffects = [];
 
     if (this.boss) {
-      const tpl = BOSS_TEMPLATES[this.def.bossKey];
-      const scaled = scaleBoss(tpl, this.difficulty, this.members.size, this.def.recommendedLevel);
+      const tpl = bossOf(this.boss.bossKey || this.bossChain[this.bossIndex] || this.def.bossKey);
+      const scaled = scaleBoss(
+        tpl, this.difficulty, this.members.size, this.def.recommendedLevel, this.kind
+      );
       this.boss.hp = scaled.maxHp;
       this.boss.maxHp = scaled.maxHp;
       this.boss.dmg = scaled.dmg;
@@ -758,8 +835,13 @@ export class DungeonInstance {
       difficulty: this.difficulty,
       difficultyName: this.diff.name,
       status: this.status,
+      kind: this.kind,
       leader: this.leaderCharId,
       maxGroupSize: this.maxGroupSize,
+      minGroupSize: this.minGroupSize,
+      bossIndex: this.bossIndex,
+      bossCount: this.bossChain.length,
+      defeatedBosses: [...this.defeatedBosses],
       members: [...this.members.values()],
       roles: rolesOf([...this.members.values()]),
       room: this.roomView(),
@@ -786,6 +868,9 @@ export class DungeonInstance {
       members: [...this.members.values()],
       roomIndex: this.roomIndex,
       roomsCleared: this.roomsCleared,
+      bossIndex: this.bossIndex,
+      bossCount: this.bossChain.length,
+      defeatedBosses: [...this.defeatedBosses],
       boss: this.boss ? {
         hp: Math.max(0, this.boss.hp), maxHp: this.boss.maxHp, phase: this.bossController ? this.bossController.phase : 1
       } : null,
@@ -809,10 +894,9 @@ export class DungeonInstance {
    HILFSFUNKTIONEN
    ========================================================= */
 
-import { MOB_TEMPLATES } from './definitions.js';
 
 function MOB_TEMPLATE(type) {
-  const tpl = MOB_TEMPLATES[type];
+  const tpl = mobOf(type);
   if (!tpl) throw new Error('unknown_mob:' + type);
   return tpl;
 }
@@ -854,7 +938,7 @@ export class DungeonManager {
   /* ---------- Erstellen / Betreten ---------- */
 
   create({ dungeonId, difficulty = 'normal', leaderCharId, rng }) {
-    const def = DUNGEONS[dungeonId];
+    const def = CONTENT[dungeonId];
     if (!def) return { ok: false, reason: 'unknown_dungeon' };
     if (!DIFFICULTIES[difficulty]) return { ok: false, reason: 'unknown_difficulty' };
 
@@ -862,7 +946,7 @@ export class DungeonManager {
       id: `di${this.seq++}`, dungeonId, difficulty, leaderCharId, world: this.world, rng, manager: this
     });
     this.instances.set(inst.id, inst);
-    this.log('dungeon_created', `${inst.id}/${dungeonId}/${difficulty}`);
+    this.log('dungeon_created', `${inst.id}/${dungeonId}/${difficulty}/${inst.kind}`);
     return { ok: true, instance: inst };
   }
 
@@ -990,7 +1074,7 @@ export class DungeonManager {
         this.store.deleteDungeonInstance(row.id);
         continue;
       }
-      if (!DUNGEONS[row.dungeonId]) continue;
+      if (!CONTENT[row.dungeonId]) continue;
       const inst = new DungeonInstance({
         id: row.id, dungeonId: row.dungeonId, difficulty: row.difficulty,
         leaderCharId: row.leaderCharId, world: this.world, manager: this
@@ -1001,6 +1085,9 @@ export class DungeonManager {
       inst.rewardsGranted = new Set(row.rewardsGranted || []);
       inst.bossLootGranted = new Set(row.bossLootGranted || []);
       inst.wipeCount = row.wipeCount || 0;
+      // Raid: Boss-Kette wiederherstellen (welcher Boss ist aktiv, welche sind gefallen)
+      if (row.bossIndex != null) inst.bossIndex = Math.min(row.bossIndex, inst.bossChain.length - 1);
+      if (Array.isArray(row.defeatedBosses)) inst.defeatedBosses = [...row.defeatedBosses];
       for (const m of row.members || []) {
         inst.members.set(m.charId, { ...m, online: false });
         this.byCharacter.set(m.charId, inst.id);
@@ -1025,9 +1112,9 @@ export class DungeonManager {
   /* ---------- Gruppen-Suche (Lobby) ---------- */
 
   lobbyEntry({ dungeonId, difficulty = 'normal', charId, name, cls, level, groupSize = 1 }) {
-    if (!DUNGEONS[dungeonId]) return { ok: false, reason: 'unknown_dungeon' };
+    if (!CONTENT[dungeonId]) return { ok: false, reason: 'unknown_dungeon' };
     if (!DIFFICULTIES[difficulty]) return { ok: false, reason: 'unknown_difficulty' };
-    if (level < DUNGEONS[dungeonId].minLevel) return { ok: false, reason: 'level_too_low', required: DUNGEONS[dungeonId].minLevel };
+    if (level < CONTENT[dungeonId].minLevel) return { ok: false, reason: 'level_too_low', required: CONTENT[dungeonId].minLevel };
     if (level < DIFFICULTIES[difficulty].minLevel) return { ok: false, reason: 'difficulty_too_low', required: DIFFICULTIES[difficulty].minLevel };
 
     const key = `${dungeonId}:${difficulty}`;
@@ -1037,7 +1124,8 @@ export class DungeonManager {
     const id = `l${entry.seq++}`;
     entry.entries.push({
       id, charId, name, cls, level, role: roleOf(cls), groupSize,
-      wanted: DUNGEONS[dungeonId].groupSizes.find(s => s >= groupSize) || 5,
+      wanted: CONTENT[dungeonId].groupSizes.find(s => s >= groupSize)
+        || Math.max(...CONTENT[dungeonId].groupSizes),
       at: Date.now()
     });
     return { ok: true, entry: { ...entry, entries: [...entry.entries] } };
@@ -1062,8 +1150,93 @@ export class DungeonManager {
     return out;
   }
 
+  /**
+   * Raid-Matchmaking: sammelt Spieler in eine OFFENE Raid-Instanz, bis die
+   * geforderte Größe (10 oder 20) erreicht ist. Die Instanz bleibt so lange
+   * im Status `waiting` (Sammelphase) und startet erst, wenn die Gruppe voll
+   * und alle bereit sind. Das verhindert halbe Raids.
+   */
+  raidMatch({ dungeonId, difficulty = 'normal', now = Date.now() }) {
+    const def = CONTENT[dungeonId];
+    if (!def || def.kind !== 'raid') return { ok: false, reason: 'not_a_raid' };
+    if (!DIFFICULTIES[difficulty]) return { ok: false, reason: 'unknown_difficulty' };
+
+    const wanted = Math.max(...def.groupSizes);   // 10 bzw. 20
+
+    // 1) Offene Raid-Instanz desselben Inhalts suchen (Sammelphase)
+    let inst = [...this.instances.values()].find(
+      i => i.kind === 'raid' && i.dungeonId === dungeonId && i.difficulty === difficulty &&
+        i.status === 'waiting' && i.members.size < wanted
+    );
+
+    // 2) Sonst neue Sammel-Instanz anlegen
+    if (!inst) {
+      const created = this.create({ dungeonId, difficulty, leaderCharId: null });
+      if (!created.ok) return created;
+      inst = created.instance;
+    }
+
+    // 3) Wartende aus der Lobby übernehmen (Rollen bevorzugt: Tank/Heiler zuerst)
+    const key = `${dungeonId}:${difficulty}`;
+    const entry = this.lobby.get(key);
+    const pool = entry ? entry.entries.filter(e => now - e.at < 10 * 60 * 1000) : [];
+    const ordered = [
+      ...pool.filter(e => (e.role || roleOf(e.cls)) === 'tank'),
+      ...pool.filter(e => (e.role || roleOf(e.cls)) === 'healer'),
+      ...pool.filter(e => (e.role || roleOf(e.cls)) !== 'tank' && (e.role || roleOf(e.cls)) !== 'healer')
+    ];
+    const added = [];
+    for (const cand of ordered) {
+      if (inst.members.size >= wanted) break;
+      if (inst.members.has(cand.charId)) continue;
+      if (this.instanceOfCharacter(cand.charId)) continue;
+      const player = this.world.findPlayerByCharacterId(cand.charId);
+      if (player) {
+        const res = inst.addMember(player);
+        if (res.ok) {
+          this.byCharacter.set(cand.charId, inst.id);
+          this.lobbyRemove(cand.charId);
+          added.push(cand.charId);
+        }
+      } else {
+        // Offline-Wartender: nur als Mitglied vormerken, kein Positionswechsel
+        if (inst.members.size >= wanted) break;
+        inst.members.set(cand.charId, {
+          charId: cand.charId, name: cand.name, cls: cand.cls, level: cand.level,
+          role: cand.role || roleOf(cand.cls), ready: false, online: false
+        });
+        this.byCharacter.set(cand.charId, inst.id);
+        this.lobbyRemove(cand.charId);
+        added.push(cand.charId);
+      }
+    }
+
+    if (!inst.leaderCharId && added.length) inst.leaderCharId = added[0];
+    inst.emit({ t: 'dungeon_members', instanceId: inst.id, members: [...inst.members.values()] });
+    return {
+      ok: true, instance: inst, added,
+      members: inst.members.size, required: inst.def.groupSizes,
+      complete: inst.members.size >= wanted
+    };
+  }
+
+  /** Alle offenen Raid-Sammlungen (für die Client-Anzeige). */
+  openRaids() {
+    return [...this.instances.values()]
+      .filter(i => i.kind === 'raid' && i.status === 'waiting')
+      .map(i => ({
+        instanceId: i.id, dungeon: i.dungeonId, difficulty: i.difficulty,
+        members: i.members.size, required: i.def.groupSizes,
+        collecting: !i.isValidGroupSize()
+      }));
+  }
+
   /** Automatische Gruppenzuweisung: passende Einträge zu einer Instanz bündeln. */
   autoMatch({ dungeonId, difficulty = 'normal', maxSize = 5, now = Date.now() }) {
+    // Raids laufen über die Sammelphase (raidMatch), nicht über 5er-Automatch.
+    if (CONTENT[dungeonId] && CONTENT[dungeonId].kind === 'raid') {
+      return this.raidMatch({ dungeonId, difficulty, now });
+    }
     const key = `${dungeonId}:${difficulty}`;
     const entry = this.lobby.get(key);
     if (!entry || entry.entries.length === 0) return { ok: false, reason: 'no_candidates' };

@@ -237,6 +237,17 @@ Beim Start stellt `DungeonManager.restoreAll()` laufende Instanzen wieder her
 
 ---
 
+## 8b. Raids (10/20 Spieler)
+
+Raids benutzen dieselbe Instanz-Maschine. Die vollständige Dokumentation steht in
+`08_RAIDS.md` (Inhalte, Boss-Kette, Sammelphase, neue Ereignisse, Datenbank, Tests).
+
+Kurzfassung: `server/src/dungeons/raids.js` (Inhalte + Muster), `content.js` (gemeinsame
+Registry), `scaling.js` (`groupScaling(n, 'raid')`, `raidBossLootPlan`), Instanz mit
+`bossIndex`/`bossChain`, UI in `Dungeons/UI/RaidPanel.cs`.
+
+---
+
 ## 9. Unity-Integration
 
 | Datei | Aufgabe |
@@ -270,10 +281,11 @@ grafisch und als solcher kommentiert.
 | `server/tests/run-tests.js` (bestehend) | **43/43** |
 | `server/tests/inventory-tests.js` (bestehend) | **61/61** |
 | `server/tests/dungeon-tests.js` (**neu**) | **56/56** |
+| `server/tests/raid-tests.js` (**neu, Raids 10/20**) | **28/28** |
 | `tools/verify-formulas.mjs` | 13/13 |
-| `tools/dungeon-protocol-tests.mjs` (**neu**) | 8/8 |
+| `tools/dungeon-protocol-tests.mjs` (**neu**) | 13/13 |
 | `tools/csharp-logic-tests.mjs` | 7/7 (960 Attributvergleiche, 8 Klassen) |
-| `tools/lint-csharp.mjs` | 41 Dateien, 155 Typen, keine strukturellen Fehler |
+| `tools/lint-csharp.mjs` | 43 Dateien, 162 Typen, keine strukturellen Fehler |
 
 Sammellauf: `cd ETERNIA && npm test` (`node tools/run-all-tests.mjs`).
 
@@ -315,8 +327,10 @@ Präfixe statt nur das letzte Segment.
   Instanzen ist Sharding nötig (ein Prozess = eine Zone bleibt die Regel).
 * Gruppenloot unterscheidet nicht nach Bedarf (Need/Greed) — personal loot ist bewusst
   gewählt, ein Bedarfsrollensystem ist ein eigener Schritt.
-* Raid-Inhalte über 5 Spieler sind strukturell vorbereitet (`groupSizes`), aber es gibt
-  noch keinen 10/20-Spieler-Dungeon.
+* ~~Raid-Inhalte über 5 Spieler~~ → **Raids sind implementiert**: 10er und 20er mit
+  Boss-Kette, Sammelphase und eigenem Loot. Details: `08_RAIDS.md`.
+* Die 5er-Gruppenstruktur im `SocialHub` ist weiterhin auf 5 Mitglieder begrenzt; Raids
+  werden über die Warteliste gebildet.
 * Der Dungeon-Fortschritt ist an den Charakter gebunden, nicht an die Gruppe (kein
   ID-Lock pro Woche).
 
@@ -326,5 +340,5 @@ Präfixe statt nur das letzte Segment.
 2. 3D-Umgebungen und VFX für die fünf Dungeons beschaffen (`docs/05_ASSET_BESCHAFFUNG.md`).
 3. Lasttest mit 5 echten Spielern und Messung der Tick-Zeit.
 4. Need/Greed oder Loot-Rat einführen, wenn Gruppeninhalte wichtiger werden.
-5. Raid-Größen (10/20) und wöchentliche ID-Locks.
+5. ~~Raid-Größen (10/20)~~ ✅ umgesetzt (`08_RAIDS.md`); offen sind **wöchentliche ID-Locks**.
 6. Danach: PvP-Arenen auf derselben Instanz-Infrastruktur.

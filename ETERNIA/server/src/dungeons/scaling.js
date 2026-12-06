@@ -8,9 +8,23 @@
 
 import { DIFFICULTIES } from './definitions.js';
 
-/** Gruppengröße beeinflusst Gegner-Leben (Schaden bleibt pro Treffer gleich). */
-export function groupScaling(groupSize) {
-  const n = Math.max(1, Math.min(5, Number(groupSize) || 1));
+/**
+ * Gruppengröße beeinflusst Gegner-Leben (Schaden bleibt pro Treffer gleich).
+ *
+ * Zwei Kurven, weil ein Raid anders funktioniert als eine 5er-Gruppe:
+ *  - Dungeon (1–5): jeder zusätzliche Spieler bringt mehr Wert als der letzte
+ *    (1 → 2.9), sonst wären 5er-Dungeons mit 5 Spielern trivial.
+ *  - Raid (10/20): näherungsweise linear (1.0 pro Spieler), damit 20 Spieler
+ *    nicht durch bloße Masse gewinnen — Bosse müssen die Gruppe beschäftigen.
+ */
+export function groupScaling(groupSize, kind = 'dungeon') {
+  const raw = Math.max(1, Number(groupSize) || 1);
+  if (kind === 'raid') {
+    const n = Math.min(20, raw);
+    // 10 Spieler: 10.0 · 20 Spieler: 19.0 (0.9 pro Kopf, ab dem 2. Spieler)
+    return n === 1 ? 1 : 1 + (n - 1) * 0.9;
+  }
+  const n = Math.min(5, raw);
   // 1 Spieler: 1.0 · 2: 1.55 · 3: 2.0 · 5: 2.9
   return 1 + (n - 1) * 0.475;
 }
@@ -22,9 +36,9 @@ export function groupScaling(groupSize) {
  * @param {number} groupSize
  * @param {number} dungeonLevel Referenzlevel des Dungeons (recommendedLevel)
  */
-export function scaleMob(tpl, difficultyId, groupSize = 1, dungeonLevel = 1) {
+export function scaleMob(tpl, difficultyId, groupSize = 1, dungeonLevel = 1, kind = 'dungeon') {
   const diff = DIFFICULTIES[difficultyId] || DIFFICULTIES.normal;
-  const g = groupScaling(groupSize);
+  const g = groupScaling(groupSize, kind);
   // Instanz-Stufe: Gegner wachsen mit dem Dungeon-Level, nicht mit dem Spieler
   // (kein Herunterskalieren für Twinks).
   const levelFactor = 1 + Math.max(0, dungeonLevel - 2) * 0.08;
@@ -49,9 +63,9 @@ export function scaleMob(tpl, difficultyId, groupSize = 1, dungeonLevel = 1) {
  * Bosse bekommen zusätzlich `enrageAt` (Lebensanteil) und `mechanicCount`,
  * damit höhere Schwierigkeiten tatsächlich mehr Muster abspielen.
  */
-export function scaleBoss(tpl, difficultyId, groupSize = 1, dungeonLevel = 1) {
+export function scaleBoss(tpl, difficultyId, groupSize = 1, dungeonLevel = 1, kind = 'dungeon') {
   const diff = DIFFICULTIES[difficultyId] || DIFFICULTIES.normal;
-  const g = groupScaling(groupSize);
+  const g = groupScaling(groupSize, kind);
   const levelFactor = 1 + Math.max(0, dungeonLevel - 2) * 0.06;
 
   const patterns = tpl.patterns.filter(p => p !== 'enrage');
@@ -74,6 +88,24 @@ export function scaleBoss(tpl, difficultyId, groupSize = 1, dungeonLevel = 1) {
     enrageSpeed: diff.enrageSpeed,
     phaseThresholds: [0.66, 0.33],   // Phasenwechsel bei 66 % und 33 %
     minLevel: diff.minLevel
+  };
+}
+
+/**
+ * Belohnung eines Raid-Bosses (pro Spieler).
+ * Ein Raid hat mehrere Bosse; jeder gibt eigene Beute, der Abschluss gibt
+ * zusätzlich die Raid-Belohnung. Deshalb skaliert der Boss-Anteil mit der
+ * Position im Raid (spätere Bosse = besser).
+ */
+export function raidBossReward(boss, difficultyId, bossIndex = 0, bossCount = 1) {
+  const diff = DIFFICULTIES[difficultyId] || DIFFICULTIES.normal;
+  const positionBonus = 1 + bossIndex * 0.35;
+  return {
+    xp: Math.round((boss.xp || 0) * diff.xpMult * positionBonus),
+    items: bossIndex === bossCount - 1 ? 3 : 2,     // Endboss: ein Item mehr
+    rarity: bossIndex === bossCount - 1
+      ? (diff.order >= 2 ? 'legendary' : 'epic')
+      : (diff.order >= 2 ? 'epic' : 'rare')
   };
 }
 
@@ -100,5 +132,27 @@ export function bossLootPlan(dungeon, difficultyId) {
   if (diff.order >= 1) plan.push({ ...pool[1] });              // Schwer: zweiter
   if (diff.order >= 2) plan.push({ ...pool[2] });              // Albtraum: legendary
   if (diff.order >= 3) plan.push({ ...pool[2], rarity: 'mythic', name: pool[2].name + ' (Mythisch)' });
+  return plan;
+}
+
+/**
+ * Beuteplan für einen bestimmten Boss eines Raids.
+ * Der Pool ist die `bossLoot`-Liste des Raids; jeder Boss bekommt einen
+ * anderen Ausschnitt, damit sich Zwischen- und Endboss unterscheiden.
+ */
+export function raidBossLootPlan(dungeon, difficultyId, bossIndex = 0, bossCount = 1) {
+  const diff = DIFFICULTIES[difficultyId] || DIFFICULTIES.normal;
+  const pool = dungeon.bossLoot;
+  const isFinal = bossIndex === bossCount - 1;
+  const plan = [];
+  if (isFinal) {
+    // Endboss: der mythisch/legendäre Teil des Pools (letzte Einträge)
+    plan.push({ ...pool[Math.min(pool.length - 1, 2)] });
+    plan.push({ ...pool[pool.length - 1] });
+    if (diff.order >= 1) plan.push({ ...pool[0] });
+  } else {
+    plan.push({ ...pool[0] });
+    if (diff.order >= 1) plan.push({ ...pool[1] });
+  }
   return plan;
 }

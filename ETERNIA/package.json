@@ -9,6 +9,7 @@
     "test:server": "npm --prefix server test",
     "test:inventory": "node server/tests/inventory-tests.js",
     "test:dungeon": "node server/tests/dungeon-tests.js",
+    "test:raid": "node server/tests/raid-tests.js",
     "test:protocol": "node tools/dungeon-protocol-tests.mjs",
     "test:client": "node tools/csharp-logic-tests.mjs",
     "test:formulas": "node tools/verify-formulas.mjs",

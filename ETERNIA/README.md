@@ -20,6 +20,7 @@ npm install
 npm test                # 43 Server-Tests, echte WebSocket-Clients, echte SQLite-DB
 npm run test:inventory  # 61 Inventar-/Item-/Loot-Tests
 npm run test:dungeon    # 56 Dungeon-/Instanz-/Boss-/Matchmaking-Tests
+npm run test:raid       # 28 Raid-Tests (10/20 Spieler, Boss-Kette, Sammelphase)
 node bin/start.js       # Port 8080 (reiner Game-Server)
 node bin/dev-server.js  # Port 8080 + Live-Konsole im Browser + /health
 ```
@@ -32,10 +33,13 @@ node bin/dev-server.js  # Port 8080 + Live-Konsole im Browser + /health
                                   Instanz-Isolation, Gruppenloot, Persistenz, Neustart,
                                   Reconnect, Rollen-Matchmaking, Manipulationsversuche)
 13/13  Formel-Paritäten grün      (C# ↔ JS: XP-Kurve, Rüstung, Krit, Stats, Item-Score)
- 8/8   Dungeon-Protokoll grün     (Server-Ereignisse ↔ C#-Empfänger, Feldnamen)
+13/13  Dungeon-/Raid-Protokoll grün (Server-Ereignisse ↔ C#-Empfänger, Feldnamen)
  7/7   Client-Logiktests grün     (C#-Attributformel 1:1 gegen den Server, 960 Stichproben,
                                   Rollen + Primärattribute aller 8 Klassen)
-       statische C#-Prüfung ok    (41 Dateien, 155 Typen — aber NICHT kompiliert)
+28/28  Raid-Suite grün            (2 Raids: 10er/20er, Boss-Kette mit Zwischenbossen,
+                                  Sammelphase/Matchmaking, Wipe-Reset, Raid-Loot,
+                                  Persistenz mit Boss-Fortschritt, E2E über WebSocket)
+       statische C#-Prüfung ok    (43 Dateien, 162 Typen — aber NICHT kompiliert)
 ```
 
 Alles auf einmal: `npm test` im Ordner `ETERNIA/` (führt alle sieben Prüfungen aus) — am Ende
@@ -62,6 +66,7 @@ Item-/Quest-Daten, Qualitätsprofile 30/60 FPS, Welt-Streaming-Gerüst.
 | `docs/05_ASSET_BESCHAFFUNG.md` | welche Assets woher, Lizenzen, Importregeln |
 | `docs/06_INVENTAR_UND_ITEMS.md` | Item-Datenmodell, Server-Autorität, Inventar-UI, Loot/Gruppenloot, Tests, Grenzen |
 | `docs/07_DUNGEONS_UND_INSTANZEN.md` | Dungeon-/Instanz-Architektur, 5 Dungeons, Boss-System, Schwierigkeiten, Loot, Matchmaking, Client-UI, Tests, Grenzen |
+| `docs/08_RAIDS.md` | Raids (10/20 Spieler): Inhalte, Boss-Kette, Sammelphase, Protokoll, Datenbank, UI, Tests, Grenzen |
 | `db/schema.postgres.sql` | Zielschema PostgreSQL (JSONB, Constraints) |
 | `tools/lint-csharp.mjs` | statischer C#-Prüfer (Klammern, Namespaces, Typen, Szenen-GUIDs) |
 | `tools/verify-formulas.mjs` | Formel-Parität Client ↔ Server |
@@ -85,9 +90,11 @@ ausdrücklich **nicht** das Produkt.
 4. ~~Item-DTO im Client fertigstellen~~ → erledigt: `ItemData.cs`, `InventoryModel.cs`,
    `InventoryPanel.cs`, `StatsBar.cs`, `MailboxPanel.cs` (Compile steht noch aus).
 5. ~~Dungeon-System~~ → erledigt in `docs/07_DUNGEONS_UND_INSTANZEN.md`:
-   Server vollständig getestet (55 Tests), Unity-Panels geschrieben (Compile steht aus).
-5. Erste Gerätemessung → Qualitätsprofile kalibrieren.
-6. Android-APK → interner Test → iOS.
+   Server vollständig getestet (56 Tests), Unity-Panels geschrieben (Compile steht aus).
+6. ~~Raids 10/20 Spieler~~ → erledigt in `docs/08_RAIDS.md`:
+   28 Tests grün; offen sind wöchentliche ID-Locks und Raid-Gruppen > 5 im SocialHub.
+7. Erste Gerätemessung → Qualitätsprofile kalibrieren.
+8. Android-APK → interner Test → iOS.
 
 ## Rechtlicher Hinweis
 

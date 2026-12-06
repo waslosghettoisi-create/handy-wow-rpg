@@ -96,6 +96,8 @@ CREATE TABLE IF NOT EXISTS dungeon_instances (
   rewards_json  TEXT NOT NULL DEFAULT '[]',
   loot_json     TEXT NOT NULL DEFAULT '[]',
   wipe_count    INTEGER NOT NULL DEFAULT 0,
+  boss_index    INTEGER NOT NULL DEFAULT 0,
+  bosses_json   TEXT NOT NULL DEFAULT '[]',
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
 );
@@ -159,6 +161,19 @@ export class Store {
     for (const [col, def] of Object.entries(want)) {
       if (!cols.includes(col)) {
         this.db.exec(`ALTER TABLE characters ADD COLUMN ${col} ${def}`);
+      }
+    }
+
+    // Raid-Unterstützung: eine Instanz kann mehrere Bosse haben.
+    // Bestehende Datenbanken bekommen die Spalten hier nachgezogen.
+    const instCols = this.db.prepare('PRAGMA table_info(dungeon_instances)').all().map(c => c.name);
+    const instWant = {
+      boss_index: 'INTEGER NOT NULL DEFAULT 0',
+      bosses_json: "TEXT NOT NULL DEFAULT '[]'"
+    };
+    for (const [col, def] of Object.entries(instWant)) {
+      if (!instCols.includes(col)) {
+        this.db.exec(`ALTER TABLE dungeon_instances ADD COLUMN ${col} ${def}`);
       }
     }
   }
@@ -336,19 +351,21 @@ export class Store {
     const existing = this.db.prepare('SELECT id FROM dungeon_instances WHERE id = ?').get(inst.id);
     if (existing) {
       this.db.prepare(`UPDATE dungeon_instances SET status=?, members_json=?, room_index=?, rooms_cleared=?,
-        boss_json=?, rewards_json=?, loot_json=?, wipe_count=?, updated_at=? WHERE id=?`)
+        boss_json=?, rewards_json=?, loot_json=?, wipe_count=?, boss_index=?, bosses_json=?, updated_at=? WHERE id=?`)
         .run(inst.status, JSON.stringify(inst.members || []), inst.roomIndex ?? -1, inst.roomsCleared ?? 0,
           JSON.stringify(inst.boss || null), JSON.stringify(inst.rewardsGranted || []),
-          JSON.stringify(inst.bossLootGranted || []), inst.wipeCount || 0, now, inst.id);
+          JSON.stringify(inst.bossLootGranted || []), inst.wipeCount || 0, inst.bossIndex ?? 0,
+          JSON.stringify(inst.defeatedBosses || []), now, inst.id);
     } else {
       this.db.prepare(`INSERT INTO dungeon_instances
         (id, dungeon_id, difficulty, status, leader_id, members_json, room_index, rooms_cleared,
-         boss_json, rewards_json, loot_json, wipe_count, created_at, updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+         boss_json, rewards_json, loot_json, wipe_count, boss_index, bosses_json, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(inst.id, inst.dungeonId, inst.difficulty, inst.status, inst.leaderCharId || null,
           JSON.stringify(inst.members || []), inst.roomIndex ?? -1, inst.roomsCleared ?? 0,
           JSON.stringify(inst.boss || null), JSON.stringify(inst.rewardsGranted || []),
-          JSON.stringify(inst.bossLootGranted || []), inst.wipeCount || 0, inst.createdAt || now, now);
+          JSON.stringify(inst.bossLootGranted || []), inst.wipeCount || 0, inst.bossIndex ?? 0,
+          JSON.stringify(inst.defeatedBosses || []), inst.createdAt || now, now);
     }
   }
 
@@ -366,6 +383,8 @@ export class Store {
       rewardsGranted: safeParse(r.rewards_json, []),
       bossLootGranted: safeParse(r.loot_json, []),
       wipeCount: r.wipe_count,
+      bossIndex: r.boss_index ?? 0,
+      defeatedBosses: safeParse(r.bosses_json, []),
       createdAt: r.created_at
     }));
   }

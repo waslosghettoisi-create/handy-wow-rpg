@@ -25,6 +25,7 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const SERVER_FILES = [
   'server/src/dungeons/instances.js',
   'server/src/dungeons/bosses.js',
+  'server/src/dungeons/raids.js',
   'server/src/server.js'
 ];
 const CLIENT_FILES = [
@@ -104,7 +105,9 @@ const FIELD_CONTRACTS = [
     name: 'DungeonInstanceView',
     serverCode: read('server/src/dungeons/instances.js'),
     marker: 'view() {',
-    required: ['id', 'dungeon', 'difficulty', 'status', 'leader', 'maxGroupSize', 'members', 'room', 'boss', 'wipeCount', 'elapsedSeconds']
+    required: ['id', 'dungeon', 'difficulty', 'status', 'leader', 'maxGroupSize', 'members', 'room', 'boss', 'wipeCount', 'elapsedSeconds',
+      // Raid-Erweiterung
+      'kind', 'minGroupSize', 'bossIndex', 'bossCount', 'defeatedBosses']
   },
   {
     name: 'RoomView',
@@ -135,6 +138,46 @@ for (const c of FIELD_CONTRACTS) {
   });
 }
 
+/* ---------- 3b) Raid-Nachrichten ---------- */
+
+test('Raid-Ereignisse (dungeon_boss_down, dungeon_collect, dungeon_raids) haben Client-Zweige', () => {
+  for (const t of ['dungeon_boss_down', 'dungeon_collect', 'dungeon_raids']) {
+    assert.ok(clientCases.has(t), 'Client-Zweig fehlt: ' + t);
+  }
+});
+
+test('Raid-Client-Nachricht "dungeon_raids" wird vom Server behandelt', () => {
+  const serverHandled = new Set();
+  for (const m of serverSrc.matchAll(/case\s+'(dungeon_[a-z_]+|boss_[a-z_]+)'/g)) serverHandled.add(m[1]);
+  assert.ok(serverHandled.has('dungeon_raids'), 'Server kennt dungeon_raids nicht');
+});
+
+test('Raids sind in Auswahl und Instanzsicht als "raid" gekennzeichnet', () => {
+  const raids = read('server/src/dungeons/raids.js');
+  assert.ok(/kind:\s*'raid'/.test(raids), 'Raid-Definitionen brauchen kind: "raid"');
+  assert.ok(/groupSizes:\s*\[10\]/.test(raids), '10er-Raid fehlt');
+  assert.ok(/groupSizes:\s*\[20\]/.test(raids), '20er-Raid fehlt');
+  const content = read('server/src/dungeons/content.js');
+  assert.ok(/kind:\s*c\.kind\s*\|\|\s*'dungeon'/.test(content), 'contentListEntry muss kind liefern');
+  const fields = csFields('DungeonEntry');
+  for (const f of ['kind', 'bossCount', 'bosses']) {
+    assert.ok(fields.has(f), 'C#-DTO DungeonEntry fehlt: ' + f);
+  }
+});
+
+test('DTOs der Raid-Ereignisse decken die gesendeten Felder', () => {
+  const bossDown = csFields('InDungeonBossDown');
+  for (const f of ['name', 'bossIndex', 'bossCount', 'nextBoss', 'defeated']) {
+    assert.ok(bossDown.has(f), 'InDungeonBossDown fehlt: ' + f);
+  }
+  const collect = csFields('InDungeonCollect');
+  for (const f of ['instanceId', 'members', 'required', 'complete']) {
+    assert.ok(collect.has(f), 'InDungeonCollect fehlt: ' + f);
+  }
+  const raidList = csFields('RaidListMessage');
+  for (const f of ['raids', 'open']) assert.ok(raidList.has(f), 'RaidListMessage fehlt: ' + f);
+});
+
 /* ---------- 4) Schwierigkeiten und Dungeons: IDs identisch ---------- */
 test('Dungeon-IDs und Schwierigkeits-IDs sind in Server und Doku gleich', async () => {
   const defs = read('server/src/dungeons/definitions.js');
@@ -144,6 +187,17 @@ test('Dungeon-IDs und Schwierigkeits-IDs sind in Server und Doku gleich', async 
   }
   for (const d of ['normal', 'schwer', 'albtraum', 'hoelle']) {
     assert.ok(new RegExp(`${d}: \\{[\\s\\S]{0,120}hpMult`).test(defs), `Schwierigkeit fehlt: ${d}`);
+  }
+});
+
+/* ---------- 5) Raid-Inhalte vollständig ---------- */
+test('Zwei Raids mit Bosse-Kette und eigenen Mustern', () => {
+  const raids = read('server/src/dungeons/raids.js');
+  for (const id of ['aufstieg', 'thron']) assert.ok(raids.includes(id + ': {'), 'Raid fehlt: ' + id);
+  assert.ok(/bossOrder:\s*\['aufstieg',\s*'aufstieg_final'\]/.test(raids), 'Boss-Kette Aufstieg fehlt');
+  assert.ok(/bossOrder:\s*\['thron',\s*'thron_final'\]/.test(raids), 'Boss-Kette Thronsaal fehlt');
+  for (const p of ['shardRain', 'chainLightning', 'riftPull', 'flameWall', 'tribunalMark', 'summonWave']) {
+    assert.ok(new RegExp(`${p}:\\s*\\{`).test(raids), 'Raid-Muster fehlt: ' + p);
   }
 });
 

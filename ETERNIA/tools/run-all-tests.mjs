@@ -15,6 +15,7 @@ const suites = [
   { name: 'Server-Kern (run-tests.js)', cmd: 'node', args: ['tests/run-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Inventar/Item/Loot (inventory-tests.js)', cmd: 'node', args: ['tests/inventory-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Dungeon/Instanz/Boss/Matchmaking (dungeon-tests.js)', cmd: 'node', args: ['tests/dungeon-tests.js'], cwd: path.join(ROOT, 'server') },
+  { name: 'Raid 10/20 Spieler (raid-tests.js)', cmd: 'node', args: ['tests/raid-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Formel-Parität C#↔JS (verify-formulas.mjs)', cmd: 'node', args: ['tools/verify-formulas.mjs'], cwd: ROOT },
   { name: 'Dungeon-Protokoll-Parität C#↔Server (dungeon-protocol-tests.mjs)', cmd: 'node', args: ['tools/dungeon-protocol-tests.mjs'], cwd: ROOT },
   { name: 'Client-Logik/Attribut-Parität (csharp-logic-tests.mjs)', cmd: 'node', args: ['tools/csharp-logic-tests.mjs'], cwd: ROOT },
@@ -43,7 +44,9 @@ const notRun = [
   'Laufzeitprüfung der UI-Prefabs (Szenen sind nicht Teil dieses Repos)',
   'Icon-Assets (keine Art-Assets vorhanden — Platzhalter aktiv)',
   'Dungeon-Umgebungs-Assets (Szenen, Modelle, Licht/Dunst — nicht im Repo)',
-  'Lasttest mit echten 5-Spieler-Gruppen über mehrere Minuten'
+  'Lasttest mit echten 5-Spieler-Gruppen über mehrere Minuten',
+  'Lasttest mit echten 10er/20er-Raids (Tick-Zeit unter echter Netzlast nicht gemessen)',
+  'Raid-UI auf echten Geräten (RaidPanel/RaidRowView sind unkompiliert)'
 ];
 console.log('\nNICHT AUSGEFÜHRT (ehrlich benannt):');
 notRun.forEach(n => console.log('  – ' + n));

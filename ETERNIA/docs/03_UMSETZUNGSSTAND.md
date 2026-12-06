@@ -1,6 +1,6 @@
 # ETERNIA — Umsetzungsstand (ehrlich, prüfbar)
 
-> Letzte Aktualisierung: vierter Entwicklungszyklus (8 Klassen, Heilung, Rollen-Matchmaking).
+> Letzte Aktualisierung: fünfter Entwicklungszyklus (Raids mit 10/20 Spielern).
 > Jede Zeile hat einen Status. `✅ getestet` heißt: ein Test in diesem Repo lief durch.
 > `⚠️ ungetestet` heißt: Code existiert, konnte hier aber nicht ausgeführt/kompiliert werden.
 
@@ -11,6 +11,7 @@
 | Server spielbar (Auth, Welt, Kampf, Quests, Loot, Chat, Gruppen) | ✅ implementiert, **43/43 Tests grün** |
 | Inventar/Items/Loot/Postfach | ✅ implementiert, **61/61 Tests grün** |
 | Dungeons/Instanzen/Bosse/Matchmaking | ✅ implementiert, **56/56 Tests grün** |
+| Raids (10 und 20 Spieler, Boss-Kette, Sammelphase) | ✅ implementiert, **28/28 Tests grün** |
 | Formeln Client↔Server identisch | ✅ **13/13 Paritätsprüfungen grün** |
 | Unity-Projekt (C#, Szenen, Settings) | ⚠️ Code geliefert, **hier nicht kompilierbar** (kein Unity) |
 | Android-APK / AAB | ❌ **nicht gebaut** (kein Unity, kein Android SDK) |
@@ -25,7 +26,7 @@ exakte Anleitung, wie daraus auf einem Rechner mit Unity 6 die APK wird (`04_BUI
 ## 1. Verifizierte Tests (nachvollziehbar ausführen)
 
 ```bash
-cd ETERNIA/server && npm test                     # 43 Kern + 61 Inventar + 56 Dungeon
+cd ETERNIA/server && npm test                     # 43 Kern + 61 Inventar + 56 Dungeon + 28 Raid
 cd ETERNIA && node tools/verify-formulas.mjs      # 13 Formel-Paritäten C# ↔ JS
 cd ETERNIA && node tools/dungeon-protocol-tests.mjs  # 8 Protokoll-Paritäten Dungeon
 cd ETERNIA && node tools/csharp-logic-tests.mjs   # 7 Client-Logik-/Attributparitäten
@@ -39,10 +40,11 @@ Aktuelles Ergebnis dieser drei Läufe:
 server:           43/43 Tests grün
 inventory:        61/61 Tests grün
 dungeon:          56/56 Tests grün
+raid:             28/28 Tests grün
 verify-formulas:  13/13 grün
-dungeon-protocol: 8/8 grün
+dungeon-protocol: 13/13 grün
 csharp-logic:     7/7 grün (960 Attributvergleiche über 8 Klassen)
-lint-csharp:      keine strukturellen Fehler (41 Dateien, 155 Typen)
+lint-csharp:      keine strukturellen Fehler (43 Dateien, 162 Typen)
 ```
 
 ### Was die Server-Tests wirklich abdecken
@@ -109,7 +111,7 @@ Wenn das nicht klappt, sind die Szenen in 10 Minuten im Editor neu angelegt (Anl
 | `server/src/{server,zone,store,social}.js` | ✅ 9 neue Nachrichten, Instanz-Isolation, 3 Tabellen, Gruppen-Kopplung |
 | `server/tests/dungeon-tests.js` | ✅ **56/56 grün** (echte WebSocket-E2E enthalten) |
 | `Scripts/Dungeons/*.cs` | ⚠️ unkompiliert: DTOs, Client, 8 UI-Komponenten |
-| `tools/dungeon-protocol-tests.mjs` | ✅ 8/8 (Server-Ereignisse ↔ C#-Empfänger) |
+| `tools/dungeon-protocol-tests.mjs` | ✅ 13/13 (Server-Ereignisse ↔ C#-Empfänger) |
 | Dungeon-3D-Assets | ❌ nicht vorhanden (keine Art-Assets in dieser Umgebung) |
 
 ## 3. Bewusst NICHT gebaut (keine Fake-Funktionen)
@@ -117,6 +119,8 @@ Wenn das nicht klappt, sind die Szenen in 10 Minuten im Editor neu angelegt (Anl
 - Kein Charaktereditor, keine Talentbäume (**8 Klassen sind implementiert und getestet**)
 - Keine Dungeons/Raids/PvP/Auktionshaus/Berufe — Roadmap-Stufen 5–6
 - Keine Gildenverwaltung im Client (DB-Tabellen + Server-Grundgerüst vorhanden)
+- ~~Raid-Inhalte über 5 Spieler~~ → **umgesetzt**: 10er/20er-Raids mit Boss-Kette
+  (`docs/08_RAIDS.md`); offen: wöchentliche ID-Locks, Raid-Gruppen im SocialHub > 5
 - ~~Kein Matchmaking~~ → Gruppensuche + Auto-Zuweisung **mit Rollenauswahl** (1 Tank, 1 Heiler, Rest DPS) vorhanden; kein Skill-Gearscore-Matchmaking
 - Keine Item-Icons (keine Art-Assets vorhanden, `IconLibrary` nutzt sichtbaren Platzhalter)
 - Keine Monetarisierung/IAP (erst nach Store-Setup sinnvoll)
@@ -124,6 +128,7 @@ Wenn das nicht klappt, sind die Szenen in 10 Minuten im Editor neu angelegt (Anl
 
 ## 4. Nächste Schritte in Reihenfolge
 
+0. Raid-Feinschliff: wöchentlicher ID-Lock, Raid-Gruppen > 5 im `SocialHub`.
 1. **Unity-Projekt auf einem Rechner mit Unity 6 öffnen** → Compile-Fehler beheben (die ersten
    werden mit hoher Wahrscheinlichkeit kleine Namens-/API-Details sein). Das ist der einzige Weg
    zu belastbaren Aussagen über den Client.

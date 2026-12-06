@@ -14,7 +14,16 @@
  * autoritative Stelle für Rüstung, Tod, Haltbarkeit, Loot.
  */
 
+import { RAID_PATTERNS } from './raids.js';
+
 const TAU = Math.PI * 2;
+
+/**
+ * Alle verfügbaren Bossmuster: Dungeon-Muster + Raid-Muster.
+ * Neue Bosse brauchen weiterhin keinen neuen Code — nur eine Kombination.
+ * (Wird nach der Definition von BOSS_PATTERNS befüllt, daher unten.)
+ */
+export const ALL_BOSS_PATTERNS = {};
 
 /** Hilfsfunktion: Winkel-Differenz normalisiert auf -PI..PI */
 function angleDelta(a, b) {
@@ -253,6 +262,8 @@ export const BOSS_PATTERNS = {
   }
 };
 
+Object.assign(ALL_BOSS_PATTERNS, BOSS_PATTERNS, RAID_PATTERNS);
+
 /* =========================================================
    BOSS-CONTROLLER
    ========================================================= */
@@ -277,8 +288,8 @@ export class BossController {
 
     // Muster: nur die tatsächlich aktiven, Enrage separat über die Schwelle
     this.patterns = patterns
-      .filter(id => BOSS_PATTERNS[id])
-      .map(id => ({ id, def: BOSS_PATTERNS[id], cd: id === 'cleave' ? 2.5 : 4 + this.rng() * 3 }));
+      .filter(id => ALL_BOSS_PATTERNS[id])
+      .map(id => ({ id, def: ALL_BOSS_PATTERNS[id], cd: id === 'cleave' ? 2.5 : 4 + this.rng() * 3 }));
     this.enragePattern = this.patterns.find(p => p.id === 'enrage') || null;
     this.attackPatterns = this.patterns.filter(p => p.id !== 'enrage');
 
@@ -295,6 +306,7 @@ export class BossController {
       pattern,
       instance: inst,
       world: this.world,
+      rng: this.rng,
       emit: ev => inst.emit(ev),
       alivePlayers: () => inst.alivePlayers(),
       farthestPlayer: () => {
@@ -381,7 +393,9 @@ export class BossController {
       if (this.summonTimer <= 0) {
         this.summonTimer = b.summonInterval;
         const live = this.instance.aliveMobs().filter(m => m.summoned).length;
-        if (live < (b.addCount || 2) * 2) {
+        // Raid-Bosse dürfen mehr Adds gleichzeitig halten (addCountMax)
+        const cap = b.addCountMax || (b.addCount || 2) * 2;
+        if (live < cap) {
           const spawned = this.instance.spawnBossAdds(b, b.addCount || 2);
           this.instance.emit({ t: 'boss_summon', pattern: 'interval', spawns: spawned });
         }

@@ -29,6 +29,8 @@ namespace Eternia.Dungeons
         public const string LfgLeave = "dungeon_lfg_leave";
         public const string LfgList = "dungeon_lfg_list";
         public const string AutoMatch = "dungeon_automatch";
+        public const string Raids = "dungeon_raids";
+        public const string RaidMatch = "dungeon_automatch";   // Raid nutzt denselben Endpunkt
     }
 
     [Serializable] public class OutDungeonRequest { public string t; public string dungeon; public string difficulty; }
@@ -42,6 +44,8 @@ namespace Eternia.Dungeons
 
         /* ---------- Zustand (nur Serverdaten) ---------- */
         public DungeonEntry[] Dungeons { get; private set; }
+        public DungeonEntry[] Raids { get; private set; }
+        public OpenRaidEntry[] OpenRaids { get; private set; }
         public DifficultyEntry[] Difficulties { get; private set; }
         public DungeonProgressEntry[] Progress { get; private set; }
         public DungeonInstanceView Current { get; private set; }
@@ -71,6 +75,9 @@ namespace Eternia.Dungeons
         public event Action<string> OnError;
 
         // Feinere Ereignisse für Darstellung/Ton (optional, ohne Pflicht)
+        public event Action<RaidListMessage> OnRaidList;
+        public event Action<InDungeonBossDown> OnBossDown;
+        public event Action<InDungeonCollect> OnCollect;
         public event Action<string> OnBossReset;
         public event Action<InGroundTrigger> OnGroundTrigger;
         public event Action<string, string> OnMobAction;      // Typ + JSON
@@ -116,6 +123,7 @@ namespace Eternia.Dungeons
                     {
                         var m = JsonUtility.FromJson<DungeonListMessage>(json);
                         Dungeons = m.dungeons;
+                        Raids = m.RaidsOrEmpty;
                         Difficulties = m.difficulties;
                         Progress = m.progress;
                         PlayerLevel = m.yourLevel;
@@ -128,6 +136,19 @@ namespace Eternia.Dungeons
                     {
                         var m = JsonUtility.FromJson<InDungeonCreated>(json);
                         Current = m.instance;
+                        if (m.collecting && m.instance != null)
+                        {
+                            // Raid-Sammelphase: kein Fehler, die Gruppe füllt sich noch.
+                            var collect = new InDungeonCollect
+                            {
+                                t = "dungeon_collect",
+                                instanceId = m.instance.id,
+                                members = m.instance.members != null ? m.instance.members.Length : 0,
+                                required = m.required,
+                                complete = false
+                            };
+                            OnCollect?.Invoke(collect);
+                        }
                         OnCreated?.Invoke(m);
                         OnInstanceUpdated?.Invoke(Current);
                         break;
@@ -161,6 +182,11 @@ namespace Eternia.Dungeons
                         var m = JsonUtility.FromJson<InDungeonKill>(json);
                         if (Current != null && m.room != null) Current.room = m.room;
                         if (Current != null && m.boss) Current.boss = null;
+                        if (Current != null && m.boss && m.bossCount > 0)
+                        {
+                            // Raid: der nächste Boss der Kette folgt, sobald er erscheint.
+                            Current.bossCount = m.bossCount;
+                        }
                         OnKill?.Invoke(m);
                         OnInstanceUpdated?.Invoke(Current);
                         break;
@@ -209,6 +235,37 @@ namespace Eternia.Dungeons
                         Debug.LogError("[Dungeon] Server meldet Boss-Fehler: " + json);
                         OnError?.Invoke("Boss-Fehler auf dem Server");
                         break;
+                    case "dungeon_raids":
+                    {
+                        var m = JsonUtility.FromJson<RaidListMessage>(json);
+                        Raids = m.raids;
+                        OpenRaids = m.open;
+                        OnRaidList?.Invoke(m);
+                        break;
+                    }
+                    case "dungeon_boss_down":
+                    {
+                        var m = JsonUtility.FromJson<InDungeonBossDown>(json);
+                        if (Current != null)
+                        {
+                            Current.bossIndex = m.bossIndex;
+                            Current.bossCount = m.bossCount;
+                            Current.defeatedBosses = m.defeated;
+                            if (m.nextBoss) Current.boss = null;
+                        }
+                        OnBossDown?.Invoke(m);
+                        OnInstanceUpdated?.Invoke(Current);
+                        break;
+                    }
+                    case "dungeon_collect":
+                    {
+                        var m = JsonUtility.FromJson<InDungeonCollect>(json);
+                        if (Current != null && m.members > 0)
+                            Current.maxGroupSize = Current.maxGroupSize;   // Sicht bleibt Server-Wahrheit
+                        OnCollect?.Invoke(m);
+                        OnInstanceUpdated?.Invoke(Current);
+                        break;
+                    }
                     case "dungeon_lfg_update": OnLfg?.Invoke(JsonUtility.FromJson<InLfgUpdate>(json)); break;
                     case "dungeon_left":
                     {
@@ -238,6 +295,9 @@ namespace Eternia.Dungeons
 
         public void RequestList() => net?.SendJson(new OutDungeonEmpty { t = DungeonMsg.List });
         public void RequestProgress() => net?.SendJson(new OutDungeonEmpty { t = DungeonMsg.Progress });
+        public void RequestRaids() => net?.SendJson(new OutDungeonEmpty { t = DungeonMsg.Raids });
+        public void RequestRaidMatch(string dungeonId, string difficulty) =>
+            net?.SendJson(new OutDungeonRequest { t = DungeonMsg.RaidMatch, dungeon = dungeonId, difficulty = difficulty });
         public void RequestInfo() => net?.SendJson(new OutDungeonInstance { t = DungeonMsg.Info, instanceId = Current?.id });
 
         public void CreateDungeon(string dungeonId, string difficulty)

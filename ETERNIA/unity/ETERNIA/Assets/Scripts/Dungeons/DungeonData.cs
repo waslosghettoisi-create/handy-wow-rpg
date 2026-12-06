@@ -6,6 +6,7 @@
 // Der Client erzeugt hier NICHTS selbst: alles kommt aus Server-Nachrichten.
 // ============================================================================
 using System;
+using UnityEngine;
 
 namespace Eternia.Dungeons
 {
@@ -20,6 +21,9 @@ namespace Eternia.Dungeons
     }
 
     [Serializable] public class DungeonRewardInfo { public int xp; public int gold; }
+
+    /// <summary>Ein Boss innerhalb einer Raid-Kette (Reihenfolge = Server-Reihenfolge).</summary>
+    [Serializable] public class RaidBossInfo { public string name; public string title; public int patterns; }
 
     /// <summary>Ein Eintrag der Dungeon-Auswahl (Nachricht "dungeon_list").</summary>
     [Serializable]
@@ -37,6 +41,14 @@ namespace Eternia.Dungeons
         public BossInfo boss;
         public DungeonRewardInfo rewards;
         public BossLootEntry[] bossLoot;
+
+        // Raid-Erweiterung (Server liefert diese Felder für Dungeons mit kind="dungeon")
+        public string kind;              // "dungeon" | "raid"
+        public int bossCount;            // 1 bei Dungeons, 2–5 bei Raids
+        public RaidBossInfo[] bosses;    // komplette Boss-Kette in Server-Reihenfolge
+
+        public bool IsRaid => kind == "raid";
+        public bool IsDungeon => kind != "raid";
 
         public string GroupSizeLabel => groupSizes == null ? "?" : string.Join("/", Array.ConvertAll(groupSizes, s => s.ToString()));
         public bool AllowsSolo => groupSizes != null && Array.IndexOf(groupSizes, 1) >= 0;
@@ -70,10 +82,38 @@ namespace Eternia.Dungeons
     public class DungeonListMessage
     {
         public string t;
-        public DungeonEntry[] dungeons;
+        public DungeonEntry[] dungeons;   // nur 5er-Dungeons
+        public DungeonEntry[] raids;      // nur Raids (kann null sein, wenn der Server keine kennt)
         public DifficultyEntry[] difficulties;
         public DungeonProgressEntry[] progress;
         public int yourLevel;
+
+        public DungeonEntry[] RaidsOrEmpty => raids ?? new DungeonEntry[0];
+        public bool HasRaids => raids != null && raids.Length > 0;
+    }
+
+    /// <summary>Antwort auf "dungeon_raids": Raid-Liste + offene Sammelphasen.</summary>
+    [Serializable]
+    public class RaidListMessage
+    {
+        public string t;
+        public DungeonEntry[] raids;
+        public OpenRaidEntry[] open;
+    }
+
+    [Serializable]
+    public class OpenRaidEntry
+    {
+        public string instanceId;
+        public string dungeon;
+        public string difficulty;
+        public int members;
+        public int[] required;
+        public bool collecting;
+
+        public string ProgressLabel => required != null && required.Length > 0
+            ? $"{members}/{Mathf.Max(required)}"
+            : members.ToString();
     }
 
     /* ---------- Instanz-Zustand ---------- */
@@ -158,8 +198,13 @@ namespace Eternia.Dungeons
         public string difficulty;
         public string difficultyName;
         public string status;          // waiting | active | cleared | failed
+        public string kind;            // "dungeon" | "raid"
         public string leader;
         public int maxGroupSize;
+        public int minGroupSize;
+        public int bossIndex;          // aktiver Boss der Kette (0-basiert)
+        public int bossCount;          // Anzahl Bosse im Inhalt
+        public string[] defeatedBosses;
         public DungeonMember[] members;
         public RoomView room;
         public BossView boss;
@@ -168,7 +213,17 @@ namespace Eternia.Dungeons
         public string[] rewardsGranted;
         public int elapsedSeconds;
 
+        public bool IsRaid => kind == "raid";
         public bool IsActive => status == "active";
+
+        /// <summary>true, solange ein Raid noch nicht die volle Spielerzahl hat.</summary>
+        public bool IsCollecting => IsRaid && IsWaiting &&
+            (members == null || minGroupSize <= 0 || members.Length < minGroupSize);
+
+        /// <summary>"Boss 2/2" — Fortschritt innerhalb der Raid-Kette.</summary>
+        public string BossProgressLabel => bossCount <= 1
+            ? ""
+            : $"Boss {Mathf.Clamp(bossIndex + 1, 1, bossCount)}/{bossCount}";
         public bool IsCleared => status == "cleared";
         public bool IsWaiting => status == "waiting";
 
@@ -210,6 +265,8 @@ namespace Eternia.Dungeons
         public int gold;
         public DungeonDrop[] drops;
         public RoomView room;
+        public int bossIndex;    // Raid: welcher Boss der Kette (0-basiert)
+        public int bossCount;    // Raid: Anzahl Bosse insgesamt
     }
 
     [Serializable]
@@ -383,6 +440,37 @@ namespace Eternia.Dungeons
         public string t;
         public DungeonInstanceView instance;
         public bool matched;
+        public bool collecting;   // Raid: Sammelphase läuft noch
+        public int[] required;
+    }
+
+    /// <summary>Ein Boss der Raid-Kette ist gefallen ("dungeon_boss_down").</summary>
+    [Serializable]
+    public class InDungeonBossDown
+    {
+        public string t;
+        public string instanceId;
+        public string name;
+        public int bossIndex;
+        public int bossCount;
+        public bool nextBoss;      // true = es folgt ein weiterer Boss
+        public string[] defeated;  // alle bisher besiegten Bosse
+    }
+
+    /// <summary>Sammelphase eines Raids ("dungeon_collect").</summary>
+    [Serializable]
+    public class InDungeonCollect
+    {
+        public string t;
+        public string instanceId;
+        public string dungeon;
+        public int members;
+        public int[] required;
+        public bool complete;
+
+        public int RequiredSize => required != null && required.Length > 0 ? Mathf.Max(required) : 0;
+        public string Label => RequiredSize > 0 ? $"{members}/{RequiredSize} Spieler" : members + " Spieler";
+        public bool IsFull => RequiredSize > 0 && members >= RequiredSize;
     }
 
     [Serializable] public class InDungeonInfo { public string t; public DungeonInstanceView instance; }

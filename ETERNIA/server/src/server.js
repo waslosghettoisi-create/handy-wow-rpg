@@ -19,7 +19,8 @@ import { CLASSES, TICK_MS, xpNeeded } from './config.js';
 import { inventoryView } from './inventory.js';
 import { SocialHub, ChatGuard } from './social.js';
 import { DungeonManager } from './dungeons/instances.js';
-import { DUNGEONS, DIFFICULTIES, dungeonListEntry, DUNGEON_ORDER, DIFFICULTY_ORDER } from './dungeons/definitions.js';
+import { DIFFICULTIES, DIFFICULTY_ORDER } from './dungeons/definitions.js';
+import { CONTENT, CONTENT_ORDER, contentListEntry, contentOf, isRaid } from './dungeons/content.js';
 
 export function createGameServer({ store, port = 0, host = '0.0.0.0', saveIntervalMs = 5000, log = () => {}, httpServer = null, path: wsPath = null, onEvent = null }) {
   const wss = httpServer
@@ -480,9 +481,11 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
 
       case 'dungeon_list': {
         const p = requirePlayer(ws); if (!p) return;
+        const entries = CONTENT_ORDER.map(id => contentListEntry(CONTENT[id]));
         return send(ws, {
           t: 'dungeon_list',
-          dungeons: DUNGEON_ORDER.map(id => dungeonListEntry(DUNGEONS[id])),
+          dungeons: entries.filter(e => e.kind !== 'raid'),
+          raids: entries.filter(e => e.kind === 'raid'),
           difficulties: DIFFICULTY_ORDER.map(id => ({
             id, name: DIFFICULTIES[id].name, minLevel: DIFFICULTIES[id].minLevel,
             description: DIFFICULTIES[id].description, color: DIFFICULTIES[id].color,
@@ -497,7 +500,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         const p = requirePlayer(ws); if (!p) return;
         const dungeonId = String(msg.dungeon || '');
         const difficulty = String(msg.difficulty || 'normal');
-        const def = DUNGEONS[dungeonId];
+        const def = contentOf(dungeonId);
         if (!def) return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'unknown_dungeon' });
         if (!DIFFICULTIES[difficulty]) return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'unknown_difficulty' });
         if (p.level < def.minLevel) return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'level_too_low', required: def.minLevel, level: p.level });
@@ -524,14 +527,33 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
             return send(ws, reject('dungeon_create', res));
           }
         }
-        if (!def.groupSizes.includes(joined.length) && !def.groupSizes.includes(1)) {
+        // Raids starten in der Sammelphase: die Mindestgröße prüft erst `dungeon_start`.
+        const isRaidContent = inst.kind === 'raid';
+        if (!isRaidContent && !def.groupSizes.includes(joined.length) && !def.groupSizes.includes(1)) {
           // Gruppengröße nicht erlaubt (z. B. 4 Spieler in einer 1/2/3/5-Instanz) → abbrechen
           for (const charId of joined) dungeons.removeMember(inst.id, charId);
           return send(ws, { t: 'action_rejected', action: 'dungeon_create', reason: 'invalid_group_size', required: def.groupSizes });
         }
 
         dungeons.persist(inst);
-        return send(ws, { t: 'dungeon_created', instance: inst.view(), you: zone.selfView(p) });
+        const view = inst.view();
+        return send(ws, {
+          t: 'dungeon_created', instance: view, you: zone.selfView(p),
+          // Raid: die Instanz bleibt bestehen, bis die volle Größe erreicht ist.
+          // Der Client darf das nicht als Fehler zeigen, sondern als "Sammelphase".
+          collecting: inst.kind === 'raid' && !inst.isValidGroupSize(),
+          required: inst.kind === 'raid' ? def.groupSizes : undefined
+        });
+      }
+
+      case 'dungeon_raids': {
+        requirePlayer(ws);
+        const all = CONTENT_ORDER.map(id => contentListEntry(CONTENT[id])).filter(e => e.kind === 'raid');
+        return send(ws, {
+          t: 'dungeon_raids',
+          raids: all,
+          open: dungeons.openRaids()
+        });
       }
 
       case 'dungeon_info': {
@@ -628,7 +650,20 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
           const mp = zone.findPlayerByCharacterId(charId);
           if (!mp) continue;
           dungeons.instanceOfCharacter(charId);
-          sendToPlayer(mp, { t: 'dungeon_created', instance: inst.view(), matched: true });
+          sendToPlayer(mp, {
+            t: 'dungeon_created', instance: inst.view(), matched: true,
+            // Raid: Sammelphase läuft weiter, bis die volle Größe erreicht ist
+            collecting: inst.kind === 'raid' && !inst.isValidGroupSize(),
+            required: inst.kind === 'raid' ? inst.def.groupSizes : undefined
+          });
+        }
+        if (inst.kind === 'raid') {
+          // Alle Betroffenen zusätzlich über den Sammelstand informieren
+          inst.emit({
+            t: 'dungeon_collect', instanceId: inst.id, dungeon: inst.dungeonId,
+            members: inst.members.size, required: inst.def.groupSizes,
+            complete: inst.isValidGroupSize()
+          });
         }
         broadcast({ t: 'dungeon_lfg_update', lobbies: dungeons.lobbyList() });
         return;
