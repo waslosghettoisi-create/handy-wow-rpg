@@ -123,7 +123,13 @@ Alle sechs fand der Prüfstand, nicht der Mensch beim Spielen:
 8. **`respawnPlayer` setzte fest auf `(2, 8)`** — den Ashenfall-Startpunkt. Wer
    in Frostmark starb, wäre an Koordinaten einer anderen Zone aufgewacht. Jetzt
    gilt `startPoint` der eigenen Zone.
-9. **Die Karte beschriftete Übergänge mit `target.level`** — das Feld gibt es
+9. **`enemy_died` geht an die ganze Zone, nicht nur an den Killer.** Der neue
+   Loot-Test fing deshalb gelegentlich den Tod eines *anderen* Spielers ab —
+   dessen `drops` sind leer, weil Beute nur dem Killer gehört. Der Test war
+   fünf Läufe grün, dann rot; erst der `by`-Filter machte ihn stabil. Das ist
+   keine Spieleigenheit, sondern ein Verhalten, das man beim Bauen von
+   Client-Effekten kennen muss: Wer auf `enemy_died` hört, muss `by` prüfen.
+10. **Die Karte beschriftete Übergänge mit `target.level`** — das Feld gibt es
    nicht, die Stufe steht in `recommendedLevel`. Ohne Stub-Test wäre jedes
    gesperrte Ziel als „Stufe undefined" erschienen.
 

@@ -416,8 +416,18 @@ await test('E2E: Loot aus einem Kill landet im Beutel', async () => {
   assert.ok(p, 'Spieler fehlt');
   const before = Object.keys(p.inv?.items || {}).length + (p.inv?.gold || 0);
   let drops = 0;
+  let kills = 0;
+  const types = new Set();
   for (let i = 0; i < 40 && drops === 0; i++) {
-    const enemy = [...server.zone.enemies.values()].find(e => !e.dead && !e.instanceId);
+    let enemy = [...server.zone.enemies.values()].find(e => !e.dead && !e.instanceId);
+    // Achtung: Im Gesamtlauf haben vorherige Tests Ashenfall leergefegt, und
+    // der Respawn dauert 14–26 s. Statt zu warten, wird ein toter Spawn sofort
+    // wiederbelebt — die Beute-Verteilung ist das Ziel, nicht der Timer.
+    if (!enemy) {
+      // Ein Tick über die Respawn-Zeit lässt alle Spawns wieder auferstehen.
+      server.zone.tickSpawns(60000);
+      enemy = [...server.zone.enemies.values()].find(e => !e.dead && !e.instanceId);
+    }
     if (!enemy) break;
     enemy.hp = 1;
     // `attack` hat kein Ziel-Feld: Der Server trifft, was im Bogen um die
@@ -426,10 +436,16 @@ await test('E2E: Loot aus einem Kill landet im Beutel', async () => {
     p.x = enemy.x - 1.2; p.z = enemy.z;
     p.atkCd = 0;
     send(ws, { t: 'attack' });
-    const died = await next(ws, m => m.t === 'enemy_died');
+    // `enemy_died` geht an die **ganze** Zone. Ohne den `by`-Filter fing der
+    // Test die Kills anderer (noch verbundener) Testspieler ab — deren
+    // `drops` sind leer, weil Beute nur der Killer bekommt. Das war der
+    // sporadische Fehlschlag im Gesamtlauf.
+    const died = await next(ws, m => m.t === 'enemy_died' && m.by === p.id);
+    kills++;
+    types.add(enemy.type);
     drops += (died.drops || []).length;
   }
-  assert.ok(drops > 0, 'in 40 Kills keine Beute');
+  assert.ok(drops > 0, `keine Beute nach ${kills} Kills (${[...types].join(',')}) (Gegner übrig: ${[...server.zone.enemies.values()].filter(e => !e.dead).length}, Spawns: ${server.zone.spawns.length}, Zone: ${p.zoneId})`);
   const after = Object.keys(p.inv?.items || {}).length + (p.inv?.gold || 0);
   assert.ok(after >= before, 'Beutel geschrumpft');
   note(`${drops} Gegenstand/Gegenstände nach dem Kampf im Beutel`);
