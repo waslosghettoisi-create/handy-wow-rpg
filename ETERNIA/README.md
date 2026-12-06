@@ -14,9 +14,29 @@ Das **Backend** ist lauffähig: ein autoritativer Zonen-Server mit Konten, Chara
 Bewegungsprüfung gegen Speed-Hacks, Kampf, Fähigkeiten, Loot, Quests, Gold, Level, Tod/Respawn,
 Chat, Gruppen, Persistenz und Anti-Cheat-Log.
 
+### Im Browser spielen (der eigentliche Einstieg)
+
 ```bash
 cd server
 npm install
+node bin/dev-server.js   # dann http://localhost:8080/ öffnen
+```
+
+Die Wurzel liefert den **3D-Client** aus: Anmeldung, Charakterauswahl, Welt.
+Ein Konto legt man direkt im ersten Formular an (Reiter „Neu"), danach einen
+Charakter — Startausrüstung und zwei Tränke liegen schon im Beutel. Die
+Entwickler-Konsole des Backends liegt unter `/konsole/`.
+
+Belegt sind Anmeldung, Charakterauswahl, Betreten der Welt, HUD, Bewegung,
+Kampf, Inventar und **21 Fenster** (Charakter, Beutel, Talente, Sockel,
+Aufträge, Karte, Chat, Auktion, Bank, Berufe, Materialien, Einstellungen,
+Gruppe, Soziales, Gilde, Verliese, Arena, Verträge, Ruf, Postfach, Erfolge).
+Das prüft `node tools/headless-boot.mjs` (siehe unten) — es ist **kein**
+Ersatz für einen echten Browser: WebGL, Farben und Shader bleiben dort
+ungeprüft.
+
+```bash
+cd server
 npm test                # 43 Server-Tests, echte WebSocket-Clients, echte SQLite-DB
 npm run test:inventory  # 61 Inventar-/Item-/Loot-Tests
 npm run test:dungeon    # 56 Dungeon-/Instanz-/Boss-/Matchmaking-Tests
@@ -73,6 +93,8 @@ Item-/Quest-Daten, Qualitätsprofile 30/60 FPS, Welt-Streaming-Gerüst.
 | `tools/csharp-logic-tests.mjs` | Attribut-/Statistik-Parität Client ↔ Server (liest die C#-Konstanten) |
 | `tools/run-all-tests.mjs` | Sammellauf aller Prüfungen inkl. Liste der nicht ausgeführten |
 | `tools/dungeon-protocol-tests.mjs` | Protokoll-Parität Dungeon-System Client ↔ Server |
+| `tools/headless-boot.mjs` | startet einen eigenen Server, lädt den Browser-Client mit DOM-/WebGL-Attrappe, legt ein Konto an, betritt die Welt und baut alle 21 Fenster |
+| `ETERNIA/server/public/game/` | der 3D-Browser-Client (Three.js, ohne Netz-Ressourcen) |
 
 ## Übernahme aus dem Web-Prototyp
 
