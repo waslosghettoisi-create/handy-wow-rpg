@@ -10,6 +10,15 @@ import { ITEMS, RARITIES } from '../data/items.js';
 
 const KIND_LABEL = { smith: 'Schmied', general: 'Kramladen', herbalist: 'Kräuterladen', tavern: 'Taverne', temple: 'Tempel' };
 
+/** Serverfelder ohne Inhalt überspringen, damit sie Clientwerte nicht löschen. */
+function stripEmpty(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v !== null && v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 export class VendorPanel extends Panel {
   constructor(game, npc) {
     // Der **Panel-Typ** heißt `vendor` (davon hängt `[data-panel]` ab), in der
@@ -134,7 +143,10 @@ export class VendorPanel extends Panel {
     col.appendChild(amountRow);
 
     for (const ware of stock) {
-      const item = { ...(ITEMS[ware.id] || {}), ...ware, id: ware.id };
+      // Reihenfolge ist wichtig: erst die Clientdefinition (Symbol, Name,
+      // Wirkung), dann die Serverzahlen (Preis, Stapel, Rufrabatt). Ein
+      // `icon: null` vom Server darf das Clientsymbol nicht löschen.
+      const item = { ...(ITEMS[ware.id] || {}), ...stripEmpty(ware), id: ware.id };
       const price = this.price(item);
       const amount = Math.min(this.quantity || 1, ware.stackSize || 1);
       const affordable = (this.game.player?.gold || 0) >= price * amount;

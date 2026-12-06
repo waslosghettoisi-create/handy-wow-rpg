@@ -106,7 +106,7 @@ export const NPCS = {
   schmied_halvar: {
     id: 'schmied_halvar', name: 'Schmied Halvar', role: 'schmied', town: 'ashenmoor',
     x: -8, z: 24, relative: true, level: 18, faction: 'zunft', attitude: 'friendly',
-    shop: { kind: 'smith', stock: ['ironSword', 'ironArmor', 'repairKit', 'sharpeningStone'] },
+    shop: { kind: 'smith', stock: ['repair_kit', 'whetstone', 'rope'] },
     look: ROLE_LOOKS.schmied,
     dialog: {
       greeting: 'Der Amboss ist heiß. Mach es kurz.',
@@ -120,7 +120,7 @@ export const NPCS = {
   haendlerin_lena: {
     id: 'haendlerin_lena', name: 'Händlerin Lena', role: 'haendler', town: 'ashenmoor',
     x: 8, z: 24, relative: true, level: 10, faction: 'zunft', attitude: 'friendly',
-    shop: { kind: 'general', stock: ['bread', 'waterskin', 'torch', 'rope', 'healingPotion'] },
+    shop: { kind: 'general', stock: ['bread', 'waterskin', 'torch', 'rope', 'elixir_regen', 'elixir_mana'] },
     look: ROLE_LOOKS.haendler,
     dialog: {
       greeting: 'Frisch aus Trollfurt! Fast frisch. Naja. Günstig!',
@@ -134,7 +134,7 @@ export const NPCS = {
   kraeuterfrau_ida: {
     id: 'kraeuterfrau_ida', name: 'Kräuterfrau Ida', role: 'kraeuterfrau', town: 'ashenmoor',
     x: -10, z: 30, relative: true, level: 22, faction: 'zunft', attitude: 'friendly',
-    shop: { kind: 'herbalist', stock: ['healingPotion', 'manaPotion', 'antidote', 'herb_silberblatt'] },
+    shop: { kind: 'herbalist', stock: ['elixir_regen', 'elixir_mana', 'antidote', 'herb_silberblatt'] },
     look: ROLE_LOOKS.kraeuterfrau,
     dialog: {
       greeting: 'Silberblatt wächst nur, wenn der Mond fast voll ist. Weißt du das?',
@@ -175,7 +175,7 @@ export const NPCS = {
   priester_anselm: {
     id: 'priester_anselm', name: 'Priester Anselm', role: 'priester', town: 'ashenmoor',
     x: -4, z: 34, relative: true, level: 25, faction: 'kirche', attitude: 'friendly',
-    shop: { kind: 'temple', stock: ['blessing', 'resurrect', 'holyWater'] },
+    shop: { kind: 'temple', stock: ['holy_water', 'elixir_regen'] },
     look: ROLE_LOOKS.priester,
     dialog: {
       greeting: 'Die Dämmerung gehört niemandem. Aber man kann sie segnen.',
@@ -314,6 +314,7 @@ export const NPCS = {
   wachmann_rosk: {
     id: 'wachmann_rosk', name: 'Wachmann Rosk', role: 'wachmann', town: 'trollfurt',
     x: 0, z: 6, relative: true, level: 26, faction: 'waldbund', attitude: 'friendly',
+    shop: { kind: 'general', stock: ['rope', 'torch', 'whetstone', 'glutfeder'] },
     look: ROLE_LOOKS.wachmann,
     dialog: {
       greeting: 'Der Wald ist hier nicht dein Freund. Er ist nur noch nicht hungrig.',
@@ -324,6 +325,7 @@ export const NPCS = {
   jaegerin_aura: {
     id: 'jaegerin_aura', name: 'Jägerin Aura', role: 'jaeger', town: 'trollfurt',
     x: -10, z: 12, relative: true, level: 24, faction: 'waldbund', attitude: 'friendly',
+    shop: { kind: 'herbalist', stock: ['duftsalbe', 'herb_silberblatt', 'antidote'] },
     quests: [],
     look: ROLE_LOOKS.jaeger,
     dialog: {
@@ -335,6 +337,7 @@ export const NPCS = {
   schamane_ulm: {
     id: 'schamane_ulm', name: 'Schamane Ulm', role: 'priester', town: 'trollfurt',
     x: 12, z: 14, relative: true, level: 30, faction: 'waldbund', attitude: 'friendly',
+    shop: { kind: 'temple', stock: ['holy_water', 'elixir_mana', 'frostbeere'] },
     service: 'talents',
     look: ROLE_LOOKS.priester,
     dialog: {
@@ -360,7 +363,7 @@ export const NPCS = {
   priesterin_hilda: {
     id: 'priesterin_hilda', name: 'Priesterin Hilda', role: 'priester', town: 'eisfeste',
     x: -8, z: 14, relative: true, level: 44, faction: 'kirche', attitude: 'friendly',
-    shop: { kind: 'temple', stock: ['blessing', 'resurrect'] },
+    shop: { kind: 'temple', stock: ['holy_water', 'elixir_regen', 'frostbeere'] },
     look: ROLE_LOOKS.priester,
     dialog: {
       greeting: 'Ymir schläft. Wenn wir es glauben, ist es vielleicht wahr.',
@@ -371,7 +374,7 @@ export const NPCS = {
   bergmann_klaus: {
     id: 'bergmann_klaus', name: 'Bergmann Klaus', role: 'bergmann', town: 'eisfeste',
     x: 14, z: 10, relative: true, level: 34, faction: 'zunft', attitude: 'friendly',
-    shop: { kind: 'general', stock: ['rope', 'torch', 'whetstone'] },
+    shop: { kind: 'general', stock: ['rope', 'torch', 'whetstone', 'repair_kit'] },
     look: ROLE_LOOKS.bergmann,
     dialog: {
       greeting: 'Mithril? Da unten. Ja. Da unten, wo es dunkel ist.',
@@ -383,9 +386,10 @@ export const NPCS = {
   /* =========================================================
      SANDHAFEN
      ========================================================= */
-  jäger_saadi: {
+  jaeger_saadi: {
     id: 'jaeger_saadi', name: 'Wildhüter Saadi', role: 'jaeger', town: 'sandhafen',
     x: 6, z: 10, relative: true, level: 50, faction: 'nomaden', attitude: 'friendly',
+    shop: { kind: 'general', stock: ['waterskin', 'rope', 'glutfeder'] },
     look: ROLE_LOOKS.jaeger,
     dialog: {
       greeting: 'Wasser? Ich kaufe, ich verkaufe, ich sage niemandem, wo es ist.',
@@ -396,7 +400,7 @@ export const NPCS = {
   nomadenfrau_zara: {
     id: 'nomadenfrau_zara', name: 'Nomadin Zara', role: 'kraeuterfrau', town: 'sandhafen',
     x: -8, z: 12, relative: true, level: 48, faction: 'nomaden', attitude: 'friendly',
-    shop: { kind: 'herbalist', stock: ['healingPotion', 'antidote', 'waterSac'] },
+    shop: { kind: 'herbalist', stock: ['antidote', 'elixir_regen', 'duftsalbe'] },
     look: ROLE_LOOKS.kraeuterfrau,
     dialog: {
       greeting: 'Du riechst nach Regen. Wo ich herkomme, ist das ein Luxus.',
@@ -411,6 +415,7 @@ export const NPCS = {
   drachenjaeger_kurna: {
     id: 'drachenjaeger_kurna', name: 'Drachenjägerin Kurna', role: 'drachenjaeger', town: 'schmiedestadt_vulk',
     x: 0, z: 10, relative: true, level: 72, faction: 'glutbruderschaft', attitude: 'neutral',
+    shop: { kind: 'smith', stock: ['drachenschuppe', 'glutfeder', 'elixir_regen'] },
     look: ROLE_LOOKS.drachenjaeger,
     dialog: {
       greeting: 'Ich habe sieben Drachen erlegt. Der achte ist meine Königin.',
@@ -421,7 +426,7 @@ export const NPCS = {
   schmied_baldur: {
     id: 'schmied_baldur', name: 'Meisterschmied Baldur', role: 'schmied', town: 'schmiedestadt_vulk',
     x: -12, z: 16, relative: true, level: 66, faction: 'glutbruderschaft', attitude: 'friendly',
-    shop: { kind: 'smith', stock: ['obsidianSword', 'obsidianArmor', 'repairKit'] },
+    shop: { kind: 'smith', stock: ['repair_kit', 'whetstone', 'drachenschuppe'] },
     look: ROLE_LOOKS.schmied,
     dialog: {
       greeting: 'Hier schmieden wir mit Lava. Vorsicht, das ist keine Metapher.',

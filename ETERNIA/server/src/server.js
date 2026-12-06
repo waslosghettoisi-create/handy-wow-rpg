@@ -15,6 +15,7 @@
 import { WebSocketServer } from 'ws';
 import crypto from 'node:crypto';
 import { ZoneServer, Player } from './zone.js';
+import { WORLD_ZONES, START_ZONE } from './zones.data.js';
 import { CLASSES, TICK_MS, xpNeeded } from './config.js';
 import { inventoryView, addItem, canFit } from './inventory.js';
 import { SocialHub, ChatGuard } from './social.js';
@@ -39,7 +40,17 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   const wss = httpServer
     ? new WebSocketServer(wsPath ? { server: httpServer, path: wsPath } : { server: httpServer })
     : new WebSocketServer({ port, host });
-  const zone = new ZoneServer({
+  /**
+   * Zonen je Kennung. Bis hierher gab es genau eine, obwohl die Clientdaten
+   * vier begehbare Zonen kennen und die Karte Übergänge zeichnet — man konnte
+   * sie nur nicht benutzen.
+   *
+   * Jede Zone hat **eigene** Gegner, Spawns und einen eigenen Tick. Spieler
+   * werden beim Reisen in die neue Zone umgehängt; wer nicht reist, merkt
+   * nichts davon.
+   */
+  const zones = new Map();
+  const zoneDeps = {
     broadcast: event => broadcast(event),
     send: (player, event) => sendToPlayer(player, event),
     persist: player => persistPlayer(player),
@@ -48,12 +59,37 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
       const g = social.getGroupOf(charId);
       return g ? [...g.members] : [charId];
     }
-  });
+  };
+  const zone = new ZoneServer({ ...zoneDeps, zoneId: START_ZONE });
+  zones.set(zone.zoneId, zone);
+
+  /** Zone eines Spielers (fällt auf die Startzone zurück). */
+  function zoneFor(player) {
+    if (!player) return zone;
+    return zones.get(player.zoneId) || zone;
+  }
+
+  /** Zone sicherstellen — beim ersten Betreten wird sie gebaut. */
+  function ensureZone(zoneId) {
+    if (zones.has(zoneId)) return zones.get(zoneId);
+    const def = WORLD_ZONES.find(z => z.id === zoneId);
+    if (!def) return null;
+    const fresh = new ZoneServer({ ...zoneDeps, zoneId });
+    fresh.guilds = guildsRef;
+    fresh.instances = dungeonsRef;
+    zones.set(zoneId, fresh);
+    log('zone_built', zoneId);
+    return fresh;
+  }
+  // Verweise für `ensureZone` (die Objekte entstehen weiter unten).
+  let guildsRef = null;
+  let dungeonsRef = null;
   const social = new SocialHub();
   const chatGuard = new ChatGuard();
   const dungeons = new DungeonManager({ world: zone, store, log });
   const guilds = new GuildManager({ store, log });
   zone.guilds = guilds;
+  guildsRef = guilds;
   const arenaQueue = new ArenaQueue({ log });
   const arenaMatches = new Map();      // matchId -> match
   const playerMatches = new Map();     // charId -> matchId
@@ -62,6 +98,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   // Die Zone bekommt den Manager (Map + Tick + Suche), damit canTarget() und
   // die Instanz-Simulation an einer Stelle liegen.
   zone.instances = dungeons;
+  dungeonsRef = dungeons;
   const sessions = new Map();   // playerId -> { ws, player, accountId }
   const sockets = new Set();
 
@@ -111,7 +148,8 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         reputation: player.reputation, collectibles: player.collectibles, guildId: player.guildId,
         arenaRating: player.arenaRating, arenaWins: player.arenaWins, arenaLosses: player.arenaLosses,
         arenaStreak: player.arenaStreak, arenaBest: player.arenaBest, arenaMatches: player.arenaMatches,
-        bank: player.bank, achievements: player.achievements, titles: player.titles
+        bank: player.bank, achievements: player.achievements, titles: player.titles,
+        zoneId: player.zoneId
       });
       player.settleDirty = false;
     } catch (e) { log('persist_failed', e.message); }
@@ -133,22 +171,31 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     const dt = Math.min(0.2, (now - last) / 1000);
     last = now;
     if (dt <= 0) return;
-    zone.step(dt, now);
+    for (const z of zones.values()) z.step(dt, now);
     // Periodischer Zustands-Broadcast (Positionen, HP, Gegner)
     // Zustand wird getrennt je Umgebung verschickt: Hauptwelt sieht nur Hauptwelt,
     // eine Instanz sieht nur ihre eigenen Spieler/Gegner. Sonst wären Instanzspieler
     // für die Hauptwelt sichtbar (und umgekehrt) — Sichtbarkeitsleck, nicht nur Optik.
-    const mainState = {
+    // Zustand wird **je Zone** gebaut: Wer in Frostmark steht, sieht nicht die
+    // Wölfe von Ashenfall. Ein gemeinsamer Zustand hätte erledigte Gegner aus
+    // der Ferne gezeigt und die Positionen fremder Zonen überlagert.
+    const mainStateFor = (z) => ({
       t: 'state',
       time: now,
-      players: [...zone.players.values()].filter(p => !p.instanceId).map(p => zone.publicView(p)),
-      enemies: [...zone.enemies.values()].filter(e => !e.dead && !e.instanceId).map(e => zone.enemyView(e))
+      zone: z.zoneId,
+      players: [...z.players.values()].filter(p => !p.instanceId).map(p => z.publicView(p)),
+      enemies: [...z.enemies.values()].filter(e => !e.dead && !e.instanceId).map(e => z.enemyView(e))
+    });
+    const stateCache = new Map();
+    const mainStateOf = (z) => {
+      if (!stateCache.has(z.zoneId)) stateCache.set(z.zoneId, mainStateFor(z));
+      return stateCache.get(z.zoneId);
     };
     for (const s of sessions.values()) {
       if (!s.player) continue;
-      if (!s.player.instanceId) { send(s.ws, mainState); continue; }
+      if (!s.player.instanceId) { send(s.ws, mainStateOf(zoneFor(s.player))); continue; }
       const inst = dungeons.get(s.player.instanceId);
-      if (!inst) { send(s.ws, mainState); continue; }
+      if (!inst) { send(s.ws, mainStateOf(zoneFor(s.player))); continue; }
       send(s.ws, {
         t: 'state',
         time: now,
@@ -443,11 +490,12 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
           arenaStreak: char.arenaStreak, arenaBest: char.arenaBest, arenaMatches: char.arenaMatches,
           achievements: char.achievements, collectibles: char.collectibles,
           titles: char.titles, bank: char.bank,
-          x: char.x, z: char.z
+          x: char.x, z: char.z,
+          zoneId: char.zoneId || START_ZONE
         });
         meta.player = player;
         sessions.set(player.id, { ws, player, accountId: meta.account.id });
-        zone.addPlayer(player);
+        zoneFor(player).addPlayer(player);
 
         // Offenes Postfach zustellen (Auktionserlöse, Überbote, nicht zustellbare Items)
         const mails = store.claimMailbox(char.id) || [];
@@ -479,7 +527,12 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         if (rejoin.ok) instanceView = rejoin.instance.view();
 
         return send(ws, {
-          t: 'entered_world', zone: zone.zoneId, you: zone.selfView(player),
+          t: 'entered_world', zone: zoneFor(player).zoneId, you: zoneFor(player).selfView(player),
+          // Übergänge gehören ins Startpaket: ohne sie kennt der Client keine
+          // Grenze, an der er eine Reise anbieten kann.
+          name: zoneFor(player).zoneDef?.name || zoneFor(player).zoneId,
+          x: player.x, z: player.z,
+          links: zoneFor(player).linksFor(player),
           pendingRewards: pending.length,
           instance: instanceView
         });
@@ -488,28 +541,82 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
       /* --- Spielaktionen --- */
       case 'move': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.movePlayer(p, Number(msg.x), Number(msg.z), msg.dt || TICK_MS);
+        const res = zoneFor(p).movePlayer(p, Number(msg.x), Number(msg.z), msg.dt || TICK_MS);
         if (!res.ok) send(ws, { t: 'correction', x: res.x, z: res.z });
+        return;
+      }
+
+      /**
+       * Reise in eine Nachbarzone.
+       *
+       * Der Client schickt nur das Ziel (und optional den Übergang, an dem er
+       * steht). Ob die Reise stattfindet, entscheidet der Server:
+       *   1. Zielzone muss existieren,
+       *   2. es muss einen Übergang von hier nach dort geben,
+       *   3. die Empfehlungsstufe darf höchstens 2 Stufen über dem Spieler liegen.
+       * Der Spieler wird danach **an den Übergang** der Zielzone gesetzt,
+       * damit man dort ankommt, wo man die Grenze übertreten hat.
+       */
+      case 'travel': {
+        const p = requirePlayer(ws); if (!p) return;
+        if (p.instanceId) return send(ws, reject('travel', { reason: 'in_instance' }));
+        if (p.dead) return send(ws, reject('travel', { reason: 'dead' }));
+
+        const from = zoneFor(p);
+        const targetId = String(msg.zone || '');
+        const target = ensureZone(targetId);
+        if (!target) return send(ws, reject('travel', { reason: 'unknown_zone' }));
+        if (targetId === from.zoneId) return send(ws, reject('travel', { reason: 'already_there' }));
+
+        const link = from.linksFor(p).find(l => l.to === targetId);
+        if (!link) return send(ws, reject('travel', { reason: 'no_route', from: from.zoneId }));
+        if (link.blocked) {
+          return send(ws, reject('travel', {
+            reason: 'level_too_low', zone: targetId, required: Math.max(1, link.level - 2)
+          }));
+        }
+
+        // Umhängen: alte Zone verlassen, neue betreten, an den Rückweg stellen.
+        from.removePlayer(p);
+        p.zoneId = targetId;
+        const back = target.zoneDef?.links.find(l => l.to === from.zoneId);
+        const spawn = back ? { x: back.x, z: back.z } : target.startPoint;
+        // Etwas von der Grenze weg, sonst löst die nächste Bewegung sofort
+        // wieder eine Reise aus.
+        p.x = spawn.x + (spawn.x >= 0 ? -2 : 2);
+        p.z = spawn.z;
+        p.settleDirty = true;
+        target.addPlayer(p);
+
+        send(ws, {
+          t: 'zone_changed',
+          zone: targetId,
+          name: target.zoneDef?.name || targetId,
+          x: p.x, z: p.z,
+          links: target.linksFor(p),
+          you: target.selfView(p)
+        });
+        log('travel', `${from.zoneId} → ${targetId}`);
         return;
       }
 
       case 'attack': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.basicAttack(p);
+        const res = zoneFor(p).basicAttack(p);
         if (!res.ok) send(ws, { t: 'action_rejected', action: 'attack', reason: res.reason });
         return;
       }
 
       case 'skill': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.useSkill(p, Number(msg.slot));
+        const res = zoneFor(p).useSkill(p, Number(msg.slot));
         if (!res.ok) send(ws, { t: 'action_rejected', action: 'skill', reason: res.reason, slot: msg.slot });
         return;
       }
 
       case 'potion': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.usePotion(p, msg.kind);
+        const res = zoneFor(p).usePotion(p, msg.kind);
         if (!res.ok) send(ws, { t: 'action_rejected', action: 'potion', reason: res.reason });
         return;
       }
@@ -518,35 +625,35 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
       case 'inv_equip':
       case 'equip': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invEquip(p, Number(msg.index));
+        const res = zoneFor(p).invEquip(p, Number(msg.index));
         if (!res.ok) send(ws, reject('inv_equip', res));
         return;
       }
 
       case 'inv_unequip': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invUnequip(p, String(msg.slot));
+        const res = zoneFor(p).invUnequip(p, String(msg.slot));
         if (!res.ok) send(ws, reject('inv_unequip', res));
         return;
       }
 
       case 'inv_move': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invMove(p, Number(msg.from), Number(msg.to));
+        const res = zoneFor(p).invMove(p, Number(msg.from), Number(msg.to));
         if (!res.ok) send(ws, reject('inv_move', res));
         return;
       }
 
       case 'inv_split': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invSplit(p, Number(msg.index), Number(msg.count));
+        const res = zoneFor(p).invSplit(p, Number(msg.index), Number(msg.count));
         if (!res.ok) send(ws, reject('inv_split', res));
         return;
       }
 
       case 'inv_drop': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invDrop(p, Number(msg.index));
+        const res = zoneFor(p).invDrop(p, Number(msg.index));
         if (!res.ok) send(ws, reject('inv_drop', res));
         return;
       }
@@ -584,7 +691,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
           gold: res.gold,
           vendor: vendorView(p, res.vendor),
           inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }),
-          you: zone.selfView(p)
+          you: zoneFor(p).selfView(p)
         });
       }
 
@@ -592,7 +699,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         const p = requirePlayer(ws); if (!p) return;
         // Verkaufen läuft über dieselbe Regel wie überall (`zone.invSell`);
         // hier wird nur zusätzlich der neue Stand zurückgeschickt.
-        const res = zone.invSell(p, Number(msg.index));
+        const res = zoneFor(p).invSell(p, Number(msg.index));
         if (!res.ok) return send(ws, reject('vendor_sell', res));
         return send(ws, {
           t: 'vendor_sold',
@@ -600,47 +707,47 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
           amount: res.amount,
           vendorId: String(msg.vendorId || ''),
           inventory: inventoryView(p.inv, { classDef: CLASSES[p.cls], level: p.level }),
-          you: zone.selfView(p)
+          you: zoneFor(p).selfView(p)
         });
       }
 
       case 'inv_sell': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invSell(p, Number(msg.index));
+        const res = zoneFor(p).invSell(p, Number(msg.index));
         if (!res.ok) send(ws, reject('inv_sell', res));
         return;
       }
 
       case 'inv_sell_equipped': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invSellEquipped(p, String(msg.slot));
+        const res = zoneFor(p).invSellEquipped(p, String(msg.slot));
         if (!res.ok) send(ws, reject('inv_sell_equipped', res));
         return;
       }
 
       case 'inv_sort': {
         const p = requirePlayer(ws); if (!p) return;
-        zone.invSort(p);
+        zoneFor(p).invSort(p);
         return;
       }
 
       case 'inv_filter': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invFilter(p, String(msg.filter));
+        const res = zoneFor(p).invFilter(p, String(msg.filter));
         if (!res.ok) send(ws, reject('inv_filter', res));
         return;
       }
 
       case 'inv_use': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invConsume(p, Number(msg.index));
+        const res = zoneFor(p).invConsume(p, Number(msg.index));
         if (!res.ok) send(ws, reject('inv_use', res));
         return;
       }
 
       case 'inv_repair': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.invRepair(p);
+        const res = zoneFor(p).invRepair(p);
         if (!res.ok) send(ws, reject('inv_repair', res));
         return;
       }
@@ -652,41 +759,41 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
 
       case 'mailbox_view': {
         const p = requirePlayer(ws); if (!p) return;
-        return send(ws, { t: 'mailbox', mailbox: zone.mailboxView(p), mailboxCount: p.mailbox.length });
+        return send(ws, { t: 'mailbox', mailbox: zoneFor(p).mailboxView(p), mailboxCount: p.mailbox.length });
       }
 
       case 'mailbox_claim': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.claimMailboxItem(p, String(msg.itemId));
+        const res = zoneFor(p).claimMailboxItem(p, String(msg.itemId));
         if (!res.ok) send(ws, reject('mailbox_claim', res));
         return;
       }
 
       case 'mailbox_claim_all': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.claimMailboxAll(p);
+        const res = zoneFor(p).claimMailboxAll(p);
         send(ws, { t: 'mailbox_claimed', count: res.claimed.length, mailboxCount: res.mailboxCount,
-                   mailbox: zone.mailboxView(p) });
+                   mailbox: zoneFor(p).mailboxView(p) });
         return;
       }
 
       case 'quest_accept': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.acceptQuest(p, msg.quest);
+        const res = zoneFor(p).acceptQuest(p, msg.quest);
         if (!res.ok) send(ws, { t: 'action_rejected', action: 'quest_accept', reason: res.reason });
         return;
       }
 
       case 'quest_complete': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.completeQuest(p, msg.quest);
+        const res = zoneFor(p).completeQuest(p, msg.quest);
         if (!res.ok) send(ws, { t: 'action_rejected', action: 'quest_complete', reason: res.reason, count: res.count, goal: res.goal });
         return;
       }
 
       case 'respawn': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.respawnPlayer(p);
+        const res = zoneFor(p).respawnPlayer(p);
         if (!res.ok) send(ws, { t: 'action_rejected', action: 'respawn', reason: res.reason });
         return;
       }
@@ -788,7 +895,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         dungeons.persist(inst);
         const view = inst.view();
         return send(ws, {
-          t: 'dungeon_created', instance: view, you: zone.selfView(p),
+          t: 'dungeon_created', instance: view, you: zoneFor(p).selfView(p),
           // Raid: die Instanz bleibt bestehen, bis die volle Größe erreicht ist.
           // Der Client darf das nicht als Fehler zeigen, sondern als "Sammelphase".
           collecting: inst.kind === 'raid' && !inst.isValidGroupSize(),
@@ -841,7 +948,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         if (!inst) return send(ws, { t: 'action_rejected', action: 'dungeon_leave', reason: 'no_instance' });
         dungeons.removeMember(inst.id, p.characterId);
         social.leaveGroup(p.characterId);
-        return send(ws, { t: 'dungeon_left', instanceId: inst.id, you: zone.selfView(p) });
+        return send(ws, { t: 'dungeon_left', instanceId: inst.id, you: zoneFor(p).selfView(p) });
       }
 
       case 'dungeon_abandon': {
@@ -859,7 +966,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         }
         inst.emit({ t: 'dungeon_abandoned', instanceId: id });
         dungeons.destroy(id, 'abandoned');
-        return send(ws, { t: 'dungeon_left', instanceId: id, abandoned: true, you: zone.selfView(p) });
+        return send(ws, { t: 'dungeon_left', instanceId: id, abandoned: true, you: zoneFor(p).selfView(p) });
       }
 
       /* ---------- Gruppen-Suche / Matchmaking ---------- */
@@ -928,7 +1035,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
 
       case 'talent_view': {
         const p = requirePlayer(ws); if (!p) return;
-        return send(ws, { t: 'talents', ...zone.talentView(p), cls: p.cls, activeSpec: p.talents.activeSpec });
+        return send(ws, { t: 'talents', ...zoneFor(p).talentView(p), cls: p.cls, activeSpec: p.talents.activeSpec });
       }
 
       case 'talent_learn': {
@@ -949,14 +1056,14 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         const p = requirePlayer(ws); if (!p) return;
         const res = zone.respec(p);
         if (!res.ok) return send(ws, reject('talent_reset', res));
-        return send(ws, { t: 'talents', ...res.view, cls: p.cls, cost: res.cost, you: zone.selfView(p) });
+        return send(ws, { t: 'talents', ...res.view, cls: p.cls, cost: res.cost, you: zoneFor(p).selfView(p) });
       }
 
       /* ================= SOCKEL ================= */
 
       case 'socket_view': {
         const p = requirePlayer(ws); if (!p) return;
-        return send(ws, { t: 'sockets', ...zone.socketView(p) });
+        return send(ws, { t: 'sockets', ...zoneFor(p).socketView(p) });
       }
 
       case 'socket_insert': {
@@ -984,26 +1091,26 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
 
       case 'profession_learn': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.learnProfession(p, String(msg.profession || ''));
+        const res = zoneFor(p).learnProfession(p, String(msg.profession || ''));
         if (!res.ok) return send(ws, reject('profession_learn', res));
         return send(ws, { t: 'professions', ...res.view });
       }
 
       case 'gather_nodes': {
         const p = requirePlayer(ws); if (!p) return;
-        return send(ws, { t: 'gather_nodes', nodes: zone.gatherNodeView(p) });
+        return send(ws, { t: 'gather_nodes', nodes: zoneFor(p).gatherNodeView(p) });
       }
 
       case 'gather': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.gather(p, String(msg.nodeId || ''));
+        const res = zoneFor(p).gather(p, String(msg.nodeId || ''));
         if (!res.ok) return send(ws, reject('gather', res));
         return send(ws, { t: 'professions', ...res.view, gathered: { defId: res.defId, count: res.count }, xp: res.xp });
       }
 
       case 'craft': {
         const p = requirePlayer(ws); if (!p) return;
-        const res = zone.craft(p, String(msg.recipeId || ''));
+        const res = zoneFor(p).craft(p, String(msg.recipeId || ''));
         if (!res.ok) return send(ws, reject('craft', res));
         return send(ws, {
           t: 'craft_result', quality: res.quality, delivered: res.delivered,
@@ -1022,7 +1129,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
         const p = requirePlayer(ws); if (!p) return;
         const res = guilds.create({ name: msg.name, tag: msg.tag, leader: p });
         if (!res.ok) return send(ws, reject('guild_create', res));
-        send(ws, { t: 'guild', guild: guilds.view(res.guild, p.characterId, onlineCharIds()), mine: true, cost: res.cost, you: zone.selfView(p) });
+        send(ws, { t: 'guild', guild: guilds.view(res.guild, p.characterId, onlineCharIds()), mine: true, cost: res.cost, you: zoneFor(p).selfView(p) });
         broadcast({ t: 'guild_created', name: res.guild.name, tag: res.guild.tag });
         return;
       }
@@ -1226,7 +1333,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
 
       case 'achievements': {
         const p = requirePlayer(ws); if (!p) return;
-        return send(ws, { t: 'achievements', ...zone.achievementView(p) });
+        return send(ws, { t: 'achievements', ...zoneFor(p).achievementView(p) });
       }
 
       case 'achievement_claim': {
@@ -1248,14 +1355,14 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
 
       case 'bestiary': {
         const p = requirePlayer(ws); if (!p) return;
-        return send(ws, { t: 'bestiary', ...zone.achievementView(p).bestiary });
+        return send(ws, { t: 'bestiary', ...zoneFor(p).achievementView(p).bestiary });
       }
 
       /* ================= BANK / KONTOR ================= */
 
       case 'bank_view': {
         const p = requirePlayer(ws); if (!p) return;
-        return send(ws, { t: 'bank', ...zone.bankView(p) });
+        return send(ws, { t: 'bank', ...zoneFor(p).bankView(p) });
       }
 
       case 'bank_deposit': {
@@ -1275,7 +1382,7 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
       case 'bank_withdraw': {
         const p = requirePlayer(ws); if (!p) return;
         const index = Number(msg.index);
-        const view = zone.bankView(p);
+        const view = zoneFor(p).bankView(p);
         const entry = view.slots[index];
         if (!entry) return send(ws, reject('bank_withdraw', { reason: 'empty_slot' }));
         if (!canFit(p.inv, entry.item)) return send(ws, reject('bank_withdraw', { reason: 'inventory_full' }));
@@ -1589,18 +1696,26 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
   }
 
   function findPlayerByName(name) {
+    // Über **alle** Zonen suchen: Wer in Frostmark steht, ist trotzdem
+    // ansprechbar (Chat, Einladung, Prüfstand).
     const clean = String(name || '').toLowerCase();
-    for (const p of zone.players.values()) if (p.name.toLowerCase() === clean) return p;
+    for (const z of zones.values()) {
+      for (const p of z.players.values()) if (p.name.toLowerCase() === clean) return p;
+    }
     return null;
   }
   function characterName(characterId) {
-    for (const p of zone.players.values()) if (p.characterId === characterId) return p.name;
+    for (const z of zones.values()) {
+      for (const p of z.players.values()) if (p.characterId === characterId) return p.name;
+    }
     return characterId;
   }
 
   return {
     wss,
     zone,
+    zones,
+    zoneFor,
     social,
     dungeons,
     store,
@@ -1608,6 +1723,11 @@ export function createGameServer({ store, port = 0, host = '0.0.0.0', saveInterv
     port: () => wss.address().port,
     stats: () => ({
       zone: zone.zoneId,
+      zones: [...zones.values()].map(z => ({
+        id: z.zoneId,
+        players: z.players.size,
+        enemiesAlive: [...z.enemies.values()].filter(e => !e.dead).length
+      })),
       tick: zone.tick,
       players: [...zone.players.values()].map(p => ({ name: p.name, cls: p.cls, level: p.level, hp: Math.round(p.hp), x: +p.x.toFixed(1), z: +p.z.toFixed(1) })),
       enemiesAlive: [...zone.enemies.values()].filter(e => !e.dead).length,

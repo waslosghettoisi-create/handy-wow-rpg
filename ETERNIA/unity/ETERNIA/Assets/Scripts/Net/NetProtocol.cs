@@ -50,6 +50,8 @@ namespace Eternia.Net
         public const string VendorView = "vendor_view";
         public const string VendorBuy = "vendor_buy";
         public const string VendorSell = "vendor_sell";
+        public const string Travel = "travel";
+        public const string ZoneChanged = "zone_changed";
     }
 
     /* ---------- Händler ---------- */
@@ -116,7 +118,30 @@ namespace Eternia.Net
     [Serializable] public class InCharacters { public string t; public List<CharacterSummary> characters; }
     [Serializable] public class CharacterSummary { public string id; public string name; public string cls; public int level; public long gold; }
 
-    [Serializable] public class InEnteredWorld { public string t; public string zone; public SelfView you; }
+    [Serializable] public class InEnteredWorld
+    {
+        public string t; public string zone; public string name;
+        public float x; public float z; public SelfView you;
+        public ZoneLink[] links;
+    }
+
+    /// <summary>Übergang in eine Nachbarzone (kommt mit `entered_world`/`zone_changed`).</summary>
+    [Serializable] public class ZoneLink
+    {
+        public string to; public string name;
+        public float x; public float z;
+        public int level; public bool blocked;
+    }
+
+    /// <summary>Server hat den Spieler in eine andere Zone gesetzt.</summary>
+    [Serializable] public class InZoneChanged
+    {
+        public string t; public string zone; public string name;
+        public float x; public float z; public SelfView you;
+        public ZoneLink[] links;
+    }
+
+    [Serializable] public class OutTravel { public string t = Msg.Travel; public string zone; }
 
     [Serializable] public class SelfView
     {

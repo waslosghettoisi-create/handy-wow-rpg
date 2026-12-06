@@ -54,7 +54,12 @@ const httpServer = http.createServer((req, res) => {
     req.on('end', () => {
       let msg = {};
       try { msg = JSON.parse(body || '{}'); } catch { /* leer */ }
-      const players = gameRef?.zone?.players ? [...gameRef.zone.players.values()] : [];
+      // Über **alle** Zonen suchen — wer gereist ist, steht nicht mehr in der
+      // Startzone und wäre hier sonst unsichtbar.
+      const players = [];
+      for (const z of gameRef?.zones?.values?.() || [gameRef?.zone].filter(Boolean)) {
+        for (const p of z.players?.values?.() || []) players.push(p);
+      }
       const target = players.find(p => p.name === msg.name) || players[0] || null;
       if (!target) {
         res.writeHead(409, { 'Content-Type': 'application/json' });
@@ -70,8 +75,53 @@ const httpServer = http.createServer((req, res) => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({
           ok: true, player: target.name, gold: target.gold, level: target.level,
-          hp: target.hp, items: (target.inv?.bag || []).filter(Boolean).length
+          hp: target.hp, items: (target.inv?.bag || []).filter(Boolean).length,
+          zone: target.zoneId,
+          // Auf zwei Stellen, nicht auf ganze: ein Prüfstand, der Bewegung
+          // gegen gerundete Werte vergleicht, sieht Stillstand, wo Bewegung ist.
+          x: Math.round(target.x * 100) / 100,
+          z: Math.round(target.z * 100) / 100,
+          dead: !!target.dead, hp: Math.round(target.hp), maxHp: Math.round(target.maxHp),
+          professions: Object.keys(target.professions || {}),
+          instanceId: target.instanceId || null,
+          zones: [...(gameRef?.zones?.keys?.() || [])]
         }));
+      }
+      // Stufe setzen — Reisen sind stufenabhängig, ein Prüfstand kommt sonst
+      // nie über die Startzone hinaus.
+      if (msg.action === 'setLevel') {
+        target.level = Math.max(1, Math.min(100, Math.floor(Number(msg.level) || 1)));
+        target.recalcStats?.();
+        target.settleDirty = true;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, player: target.name, level: target.level }));
+      }
+      // Position setzen — für Prüfungen an einer Zonengrenze.
+      if (msg.action === 'setPosition') {
+        const x = Number(msg.x);
+        const z = Number(msg.z);
+        if (!Number.isFinite(x) || !Number.isFinite(z)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'bad_position' }));
+        }
+        target.x = x; target.z = z;
+        // Der Client muss es erfahren, sonst zeigt er die alte Position und
+        // der nächste Bewegungsschritt wird gegen die falsche Stelle gerechnet.
+        // `state` ist der reguläre Weg — `correction` allein reicht nicht, weil
+        // der Client darauf nur bei Abweichungen reagiert.
+        const zone = gameRef?.zoneFor?.(target);
+        zone?.broadcast?.({ t: 'state', time: Date.now(), zone: target.zoneId,
+          players: [...zone.players.values()].filter(p => !p.instanceId).map(p => zone.publicView(p)),
+          enemies: [...zone.enemies.values()].filter(e => !e.dead && !e.instanceId).map(e => zone.enemyView(e)) });
+        zone?.send?.(target, { t: 'correction', x, z });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, player: target.name, x, z }));
+      }
+      // Übergänge der Zone, in der der Spieler steht.
+      if (msg.action === 'links') {
+        const zone = gameRef?.zoneFor?.(target);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, zone: target.zoneId, links: zone?.linksFor?.(target) || [] }));
       }
       res.writeHead(400, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ ok: false, error: 'unknown_action' }));

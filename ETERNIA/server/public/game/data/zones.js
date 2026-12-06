@@ -214,6 +214,9 @@ export const ZONES = {
     pvp: false,
     links: [
       { to: 'ashenfall', at: { x: 70, z: 8 }, direction: 'west', levelHint: 1 },
+      // Querweg nach Norden: Ohne ihn müsste man für jede Reise über
+      // Ashenfall zurück, das wäre eine Sackgasse mit Umweg.
+      { to: 'frostmark', at: { x: 120, z: -150 }, direction: 'north', levelHint: 25 },
       { to: 'moorherz', at: { x: 168, z: 96 }, direction: 'south', levelHint: 18 }
     ],
     points: [
@@ -262,6 +265,8 @@ export const ZONES = {
     pvp: false,
     links: [
       { to: 'ashenfall', at: { x: -8, z: -70 }, direction: 'south', levelHint: 1 },
+      { to: 'dunkelgrund', at: { x: 30, z: -130 }, direction: 'east', levelHint: 12 },
+      { to: 'sonnenwueste', at: { x: 20, z: -40 }, direction: 'south', levelHint: 40 },
       { to: 'gipfelhall', at: { x: -120, z: -300 }, direction: 'west', levelHint: 38 }
     ],
     points: [
@@ -307,6 +312,7 @@ export const ZONES = {
     pvp: false,
     links: [
       { to: 'ashenfall', at: { x: 30, z: 70 }, direction: 'north', levelHint: 1 },
+      { to: 'frostmark', at: { x: 80, z: -60 }, direction: 'northwest', levelHint: 40 },
       { to: 'glutkessel', at: { x: 170, z: 260 }, direction: 'east', levelHint: 55 }
     ],
     points: [
@@ -351,8 +357,10 @@ export const ZONES = {
     links: [
       { to: 'sonnenwueste', at: { x: 196, z: 260 }, direction: 'west', levelHint: 42 }
     ],
+    // Glutkessel ist **offene Welt** (Stadt Schmiedestadt Vulk, Portale),
+    // kein Verlies — Moorherz und Gipfelhall sind die Verlies-Ebenen.
     points: [
-      { id: 'schmiedestadt', kind: 'town', name: 'Schmiedestadt Vulk', x: 260, z: 240, radius: 24, level: 60 },
+      { id: 'schmiedestadt_vulk', kind: 'town', name: 'Schmiedestadt Vulk', x: 260, z: 240, radius: 24, level: 60 },
       { id: 'festung_entrance', kind: 'dungeon', name: 'Blutrote Festung', x: 340, z: 200, radius: 4, dungeon: 'festung', level: 62 },
       { id: 'raid_portal', kind: 'raid', name: 'Tor der Aschekönigin', x: 380, z: 300, radius: 12, raid: 'aschenthron', level: 70 },
       { id: 'amboss', kind: 'landmark', name: 'Der Ewige Amboss', x: 300, z: 300, radius: 8, level: 65 }

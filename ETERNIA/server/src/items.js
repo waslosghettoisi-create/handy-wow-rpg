@@ -141,7 +141,14 @@ export const STACKABLES = {
   stew: { defId: 'stew', name: 'Eintopf', kind: 'consumable', rarity: 'common', stackSize: 5, baseValue: 10, iconId: 'food_stew', description: 'Sättigt für eine Stunde und heilt 40 Leben.', use: { healFlat: 40 } },
   holy_water: { defId: 'holy_water', name: 'Weihwasser', kind: 'consumable', rarity: 'uncommon', stackSize: 10, baseValue: 22, iconId: 'pot_holy', description: 'Heilt und reinigt zugleich.', use: { healPercent: 0.20, cleanse: true } },
   elixir_regen: { defId: 'elixir_regen', name: 'Elixier der Regeneration', kind: 'consumable', rarity: 'uncommon', stackSize: 10, baseValue: 12, iconId: 'pot_heal', description: 'Stellt beim Trinken 30 % des maximalen Lebens wieder her.', use: { healPercent: 0.30 } },
-  elixir_mana: { defId: 'elixir_mana', name: 'Elixier des Manas', kind: 'consumable', rarity: 'uncommon', stackSize: 10, baseValue: 12, iconId: 'pot_mana', description: 'Stellt beim Trinken 40 % des maximalen Manas wieder her.', use: { manaPercent: 0.40 } }
+  elixir_mana: { defId: 'elixir_mana', name: 'Elixier des Manas', kind: 'consumable', rarity: 'uncommon', stackSize: 10, baseValue: 12, iconId: 'pot_mana', description: 'Stellt beim Trinken 40 % des maximalen Manas wieder her.', use: { manaPercent: 0.40 } },
+
+  /* Waren der Fernstraßen — nur in Trollfurt, Eisfeste, Sandhafen und der
+     Schmiedestadt zu haben. Sie sind der Grund, warum man dorthin geht. */
+  frostbeere: { defId: 'frostbeere', name: 'Frostbeere', kind: 'consumable', rarity: 'uncommon', stackSize: 10, baseValue: 36, iconId: 'herb_frost', description: 'Kühlt das Blut und schärft den Blick. Schmeckt nach Schnee und Metall.', use: { manaPercent: 0.25, buff: 'kaltblut' } },
+  duftsalbe: { defId: 'duftsalbe', name: 'Duftsalbe', kind: 'consumable', rarity: 'uncommon', stackSize: 5, baseValue: 42, iconId: 'pot_salve', description: 'Riecht nach Harz und hält Moorgeister fern. Lässt Wunden schneller schließen.', use: { healPercent: 0.25 } },
+  drachenschuppe: { defId: 'drachenschuppe', name: 'Drachenschuppe', kind: 'material', rarity: 'rare', stackSize: 20, baseValue: 68, iconId: 'scale_dragon', description: 'Hart wie Eisen, leicht wie Leder. Der einzige Grund, warum Schmiedestädte existieren.' },
+  glutfeder: { defId: 'glutfeder', name: 'Glutfeder', kind: 'material', rarity: 'uncommon', stackSize: 20, baseValue: 55, iconId: 'feather_glow', description: 'Glüht noch Stunden nach dem Rupfen. Brennt in der Tasche, wenn man nicht aufpasst.' }
 };
 
 /* =========================================================

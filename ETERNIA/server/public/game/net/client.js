@@ -370,7 +370,14 @@ export class MoveThrottle {
     const { x, z } = this.pending;
     this.pending = null;
     if (this.lastX !== null && Math.hypot(x - this.lastX, z - this.lastZ) < 0.02) return;
-    const dt = Math.min(400, now - this.lastSent || this.interval);
+    // `dt` ist die Zeit **seit dem letzten Paket** — und genau die prüft der
+    // Server gegen die zurückgelegte Strecke. Vorher stand hier
+    // `now - this.lastSent`, was beim allerersten Paket `lastSent = 0` ergab
+    // und damit 400 ms (das Maximum) — der Server erlaubte dann einen
+    // Riesenschritt, lehnte den nächsten aber ab, weil dort wieder eine
+    // kurze Zeit stand. Jetzt: gemessene Zeit, mindestens ein Tick.
+    const elapsed = this.lastSent ? now - this.lastSent : this.interval;
+    const dt = Math.max(20, Math.min(400, elapsed));
     this.lastSent = now;
     this.lastX = x;
     this.lastZ = z;

@@ -27,9 +27,12 @@ Ein Konto legt man direkt im ersten Formular an (Reiter „Neu"), danach einen
 Charakter — Startausrüstung und zwei Tränke liegen schon im Beutel. Die
 Entwickler-Konsole des Backends liegt unter `/konsole/`.
 
-Belegt sind Anmeldung, Charakterauswahl, Betreten der Welt, HUD, Bewegung,
-Kampf, Inventar, **Händler** (Sortiment, Kauf, Verkauf — Preis und Bestand
-kommen vom Server) und **21 Fenster** (Charakter, Beutel, Talente, Sockel,
+Belegt sind Anmeldung, Charakterauswahl, Betreten der Welt, HUD, **Bewegung**
+(mit Speed-Hack-Abwehr), **Kampf**, **Sammeln** (Beruf lernen, Material
+ernten), Inventar, **Händler** (Sortiment, Kauf, Verkauf — Preis und Bestand
+kommen vom Server), **Reisen zwischen fünf Zonen** (Ashenfall, Dunkelgrund,
+Frostmark, Sonnenwüste, Glutkessel — mit Stufensperre, Rückwegen und
+gespeicherter Position) und **21 Fenster** (Charakter, Beutel, Talente, Sockel,
 Aufträge, Karte, Chat, Auktion, Bank, Berufe, Materialien, Einstellungen,
 Gruppe, Soziales, Gilde, Verliese, Arena, Verträge, Ruf, Postfach, Erfolge).
 Das prüft `node tools/headless-boot.mjs` (siehe unten) — es ist **kein**
@@ -59,16 +62,18 @@ node bin/dev-server.js  # Port 8080 + Live-Konsole im Browser + /health
 19/19  Berufe/Sammeln/Handwerk    16/16  Verträge/Ruf grün
 18/18  Gilden/Bank/Quest          16/16  Erfolge/Bestiary grün
 22/22  Bank/Auktionen             25/25  Arena/PvP grün
-28/28  Händler/Kauf/Verkauf grün  (Preise, Rufrabatt, Beutelgrenzen, Manipulationsversuche,
-                                  E2E mit Reconnect)
+32/32  Händler/Kauf/Verkauf grün  (Preise, Rufrabatt, Beutelgrenzen, Manipulationsversuche,
+                                  E2E mit Reconnect, Client↔Server-Abgleich)
+19/19  Zonen/Reisen grün          (5 Zonen, Rückwege, Erreichbarkeit, Gegner je Zone,
+                                  8 E2E-Reisen inkl. Sperre, Persistenz, Instanz-Schutz)
 13/13  Formel-Paritäten grün       (C# ↔ JS: XP-Kurve, Rüstung, Krit, Stats, Item-Score)
 13/13  Dungeon-/Raid-Protokoll grün (Server-Ereignisse ↔ C#-Empfänger, Feldnamen)
  7/7   Client-Logiktests grün      (C#-Attributformel 1:1 gegen den Server, 960 Stichproben)
  7/7   Protokoll-Parität grün      (doppelte case-Labels, Server-Typen ↔ Client, DTO-Felder)
-       statische C#-Prüfung ok     (48 Dateien, 187 Typen — aber NICHT kompiliert)
+       statische C#-Prüfung ok     (48 Dateien, 190 Typen — aber NICHT kompiliert)
 ```
 
-**20 Suiten, 275 Einzelprüfungen, alle grün** (`node tools/run-all-tests.mjs`).
+**22 Suiten, 300 Einzelprüfungen, alle grün** (`node tools/run-all-tests.mjs`).
 
 Alles auf einmal: `node tools/run-all-tests.mjs` im Ordner `ETERNIA/` — am Ende steht eine
 ehrliche Liste, was **nicht** ausgeführt wurde (Unity-Compile, Builds, Geräte).
@@ -96,6 +101,7 @@ Item-/Quest-Daten, Qualitätsprofile 30/60 FPS, Welt-Streaming-Gerüst.
 | `docs/07_DUNGEONS_UND_INSTANZEN.md` | Dungeon-/Instanz-Architektur, 5 Dungeons, Boss-System, Schwierigkeiten, Loot, Matchmaking, Client-UI, Tests, Grenzen |
 | `docs/08_RAIDS.md` | Raids (10/20 Spieler): Inhalte, Boss-Kette, Sammelphase, Protokoll, Datenbank, UI, Tests, Grenzen |
 | `docs/09_HAENDLER.md` | Händler: Waren, Preise, Rufrabatt, Kauf/Verkauf, Client-Fenster, warum der Server die Preise führt, Tests, Grenzen |
+| `docs/10_ZONEN_UND_REISEN.md` | Alpha-Umfang: fünf Zonen, Reisen, erzeugte Zonendaten, was die Alpha nicht ist |
 | `db/schema.postgres.sql` | Zielschema PostgreSQL (JSONB, Constraints) |
 | `tools/lint-csharp.mjs` | statischer C#-Prüfer (Klammern, Namespaces, Typen, Szenen-GUIDs) |
 | `tools/verify-formulas.mjs` | Formel-Parität Client ↔ Server |
@@ -103,7 +109,8 @@ Item-/Quest-Daten, Qualitätsprofile 30/60 FPS, Welt-Streaming-Gerüst.
 | `tools/run-all-tests.mjs` | Sammellauf aller Prüfungen inkl. Liste der nicht ausgeführten |
 | `tools/dungeon-protocol-tests.mjs` | Protokoll-Parität Dungeon-System Client ↔ Server |
 | `tools/protocol-parity-tests.mjs` | Protokoll-Parität: doppelte `case`-Labels, Server-Nachrichten ↔ Client-Zweige, DTO-Feldnamen |
-| `tools/headless-boot.mjs` | startet einen eigenen Server, lädt den Browser-Client mit DOM-/WebGL-Attrappe, legt ein Konto an, betritt die Welt, baut alle 21 Fenster und **bedient den Händler über die Oberfläche** |
+| `tools/generate-zones.mjs` | erzeugt `server/src/zones.data.js` aus den Clientdaten; `--check` prüft im Testlauf |
+| `tools/headless-boot.mjs` | startet einen eigenen Server, lädt den Browser-Client mit DOM-/WebGL-Attrappe, legt ein Konto an, betritt die Welt, baut alle 21 Fenster, bedient den **Händler über die Oberfläche** und spielt **Bewegung, Kampf, Sammeln, Zonenwechsel** durch |
 | `ETERNIA/server/public/game/` | der 3D-Browser-Client (Three.js, ohne Netz-Ressourcen) |
 
 ## Übernahme aus dem Web-Prototyp

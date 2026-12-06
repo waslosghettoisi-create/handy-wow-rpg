@@ -159,6 +159,12 @@ const INTENTS = {
     fn: m => ({ t: 'socket_remove', uid: m.uid, socketIndex: m.index })
   },
 
+  /* --- Reisen zwischen Zonen --- */
+  travel: {
+    t: 'travel',
+    fn: m => ({ t: 'travel', zone: String(m.zone || '') })
+  },
+
   /* --- Händler --- */
   vendorView: { t: 'vendor_view', map: { vendorId: 'vendorId' } },
   buyItem: {
@@ -274,6 +280,7 @@ const INTENT_MISSING = {
 const KNOWN_TYPES = new Set([
   /* Verbindung */
   'welcome', 'characters', 'entered_world', 'snapshot', 'state', 'self', 'correction',
+  'zone_changed', 'travel',
   'error', 'action_rejected', 'pong', 'system', 'chat', 'anticheat',
   /* Kampf */
   'attack', 'skill', 'talent_skill', 'combat', 'damaged', 'heal', 'absorbed', 'potion',
@@ -589,6 +596,12 @@ class Game {
     this.bankCapacity = 60;
     this.friends = [];
     this.vendorStock = null;
+    /**
+     * Übergänge der aktuellen Zone: `[{ to, name, x, z, level, blocked }]`.
+     * Der Server schickt sie mit `entered_world` und `zone_changed`; ohne sie
+     * kennt der Client keine Grenze, an der er eine Reise anbieten könnte.
+     */
+    this.zoneLinks = [];
     this.auctions = [];
     this.myAuctions = [];
     this.myBids = [];
@@ -800,6 +813,50 @@ class Game {
       if (!this.world) return;
       this.applyWorldState(msg);
       if (msg.instanceId) this.instanceId = msg.instanceId;
+    });
+
+    /**
+     * Zonenwechsel bestätigt. Der Server hat den Spieler schon umgesetzt; der
+     * Client baut nur die Welt neu — mit denselben Schritten wie beim ersten
+     * Betreten, sonst fehlen Terrain, Gegner, Licht und Wetter.
+     */
+    net.on('zone_changed', (msg) => {
+      if (!this.inWorld) return;
+      const zone = zoneOr(msg.zone);
+      this.currentZone = zone;
+      this.currentZoneName = zone.name;
+      this.visitedZones.add(zone.id);
+      this.zoneLinks = msg.links || [];
+      this.weather = zone.weather || this.weather;
+
+      // Position übernehmen, bevor die Welt den Startpunkt bestimmt.
+      this.playerPosition = { x: msg.x, z: msg.z };
+      this.haveServerPosition = true;
+      if (msg.you) this.player = mergePlayer(this.player, msg.you);
+
+      const loader = worldLoader(`${zone.name} …`);
+      loader.step(0.1, 'Gelände formen …');
+      this.teardownWorld();
+      this.world = new World(this, this.renderer.scene);
+      this.world.build(zone.id, (progress, label) => loader.set(0.1 + progress * 0.7, label));
+      this.playerController = new PlayerController(this, this.world);
+      this.playerController.moveThrottle = this.move;
+      this.playerController.teleport(msg.x, msg.z);
+
+      this.renderer.setWeather(this.weather);
+      this.particles.setWeather(this.weather);
+      this.renderer.applyTimeOfDay(this.renderer.currentHour(), true);
+      this.postfx.applyPreset(zone.biome || 'default', 0);
+      this.camera.target.copy(this.playerController.position);
+      this.camera.smoothTarget.copy(this.playerController.position);
+
+      loader.step(1, 'Fertig');
+      loader.done();
+      // Karte und Minimap zeigen sonst weiter die alte Zone.
+      this.refresh('map');
+      this.send({ t: 'gather_nodes' });
+      this.audio?.playMusic(this.currentTrackKey());
+      toast(`Du betrittst ${zone.name}.`, 'ok');
     });
 
     net.on('self', (msg) => {
@@ -1384,13 +1441,21 @@ class Game {
     for (const prof of msg.professions || []) {
       map[prof.id] = {
         rank: prof.rank, xp: prof.xp, xpNext: prof.xpNext, name: prof.name,
-        rankName: prof.rankName, maxRank: prof.maxRank, recipes: prof.recipes
+        rankName: prof.rankName, maxRank: prof.maxRank, recipes: prof.recipes,
+        // `learned` kommt vom Server und ist **nicht** dasselbe wie „steht im
+        // Verzeichnis": alle Berufe stehen dort, damit das Fenster sie
+        // anbieten kann. Ohne dieses Feld hielt der Client jeden Beruf für
+        // gelernt — und Sammeln scheiterte dann an `no_profession`, ohne dass
+        // die Anzeige das erklärte.
+        learned: !!prof.learned
       };
     }
     this.professions = map;
     this.materials = msg.materials || {};
     this.materialList = msg.materialList || [];
     this.professionView = msg;
+    this.learnedProfessions = Object.fromEntries(
+      Object.entries(map).filter(([, p]) => p.learned));
     this.highestProfessionRank = Math.max(0, ...Object.values(map).map(p => p.rank || 0));
     if (msg.gathered) {
       this.hud.pushEvent({
@@ -1486,6 +1551,7 @@ class Game {
       this.currentZoneName = zone.name;
       this.visitedZones.add(zone.id);
       this.weather = zone.weather || this.weather;
+      this.zoneLinks = msg.links || [];
 
       await loader.step(0.1, `${zone.name}: Gelände formen …`);
       this.teardownWorld();
@@ -1744,7 +1810,12 @@ class Game {
 
     input.on('target', () => this.cycleTarget());
     input.on('targetNext', () => this.cycleTarget());
-    input.on('interact', () => this.interact());
+    // `interact` (E) bedient Sprechen, Sammeln, Kämpfen — und die Zonengrenze.
+    // Die Grenze zuerst, sonst würde ein Gegner daneben die Reise schlucken.
+    input.on('interact', () => {
+      if (this.pendingTravel && this.travelToLinkedZone()) return;
+      this.interact();
+    });
     input.on('attack', () => this.castSlot(0));
     input.on('skill2', () => this.castSlot(1));
     input.on('skill3', () => this.castSlot(2));
@@ -2416,6 +2487,43 @@ class Game {
      Frame
      --------------------------------------------------------------------- */
 
+  /**
+   * Steht der Spieler an einer Zonengrenze?
+   *
+   * Die Übergänge kommen vom Server (`links`), die Position vom Server
+   * (Bewegung ist autoritativ). Der Client entscheidet **nicht**, ob gereist
+   * wird — er bietet es an. Ohne diese Prüfung könnte man an einer Grenze
+   * vorbeilaufen, ohne je zu erfahren, dass es dort weitergeht.
+   */
+  checkZoneExit(x, z) {
+    const links = this.zoneLinks || [];
+    const radius = 4.5;
+    const near = links.find(l => Math.hypot(l.x - x, l.z - z) <= radius) || null;
+    if (!near) { this.pendingTravel = null; return; }
+    if (this.pendingTravel?.to === near.to) return;   // schon angeboten
+    this.pendingTravel = near;
+
+    if (near.blocked) {
+      toast(`${near.name} ist noch zu gefährlich (Stufe ${Math.max(1, near.level - 2)} nötig).`, 'warn');
+    } else {
+      toast(`Weiter nach ${near.name} — [E] drücken.`, 'info');
+      this.audio?.sfx('click');
+    }
+  }
+
+  /** Reise anbieten bzw. ausführen (Taste E nahe einer Grenze). */
+  travelToLinkedZone() {
+    const link = this.pendingTravel;
+    if (!link) { toast('Hier ist keine Grenze.', 'info'); return false; }
+    if (link.blocked) {
+      toast(`Nach ${link.name} fehlen dir Stufen (ab Stufe ${Math.max(1, link.level - 2)}).`, 'warn');
+      return false;
+    }
+    this.sendAction({ type: 'travel', zone: link.to });
+    this.pendingTravel = null;
+    return true;
+  }
+
   update(dt, time) {
     this.stats.sessionSeconds = time || 0;
     this.stats.fps = this.renderer.stats.fps;
@@ -2451,6 +2559,7 @@ class Game {
       const pos = this.playerController.position;
       this.playerPosition = { x: pos.x, z: pos.z };
       this.playerFacing = this.playerController.facing;
+      this.checkZoneExit(pos.x, pos.z);
       this.camera.update(dt, this.playerController.asCameraTarget(), (x, z) => this.world.heightAt(x, z));
     }
 

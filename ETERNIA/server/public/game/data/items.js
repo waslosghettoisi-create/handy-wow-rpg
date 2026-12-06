@@ -143,13 +143,13 @@ export const ITEMS = {
     desc: 'Bitter. Sehr bitter. Aber besser als das Gift.'
   },
   bread: {
-    id: 'bread', name: 'Brot', type: 'consumable', stack: 20,
+    id: 'bread', name: 'Fladenbrot', type: 'consumable', stack: 20,
     icon: '🍞', model: 'bread', value: 4, rarity: 'common',
     effect: { heal: 25, regen: 10 }, cooldown: 1,
     desc: 'Dunkel, dicht, mit Kruste. Das beste Essen in Ashenmoor — nicht, dass das viel heißt.'
   },
   stew: {
-    id: 'stew', name: 'Eintopf', type: 'consumable', stack: 10,
+    id: 'stew', name: 'Eintopf', type: 'consumable', stack: 5,
     icon: '🍲', model: 'bowl', value: 12, rarity: 'common',
     effect: { heal: 80, buff: 'wellFed' }, cooldown: 2,
     desc: 'Boris schmeißt alles rein, was er findet. Meistens funktioniert es.'
@@ -161,7 +161,7 @@ export const ITEMS = {
     desc: 'Soll Mut machen. Macht vor allem müde.'
   },
   waterskin: {
-    id: 'waterskin', name: 'Wasserschlauch', type: 'consumable', stack: 5,
+    id: 'waterskin', name: 'Wasserschlauch', type: 'consumable', stack: 10,
     icon: '🧴', model: 'waterskin', value: 8, rarity: 'common',
     effect: { heal: 15, mana: 25 }, cooldown: 1,
     desc: 'Leder, doppelt genäht, innen harzig. Hält zwei Tage.'
@@ -173,7 +173,7 @@ export const ITEMS = {
     desc: 'In Sandhafen kostet Wasser mehr als Gold. Diesen hier trägt man.'
   },
   torch: {
-    id: 'torch', name: 'Fackel', type: 'consumable', stack: 10,
+    id: 'torch', name: 'Fackel', type: 'consumable', stack: 20,
     icon: '🔥', model: 'torch', value: 3, rarity: 'common',
     effect: { light: true, duration: 300 },
     desc: 'Harz und Lumpen. Brennt zehn Minuten, riecht drei Stunden.'
@@ -215,7 +215,7 @@ export const ITEMS = {
   ore_iron: { id: 'ore_iron', name: 'Eisenerz', type: 'material', tier: 2, stack: 200, icon: '⬜', model: 'ore', value: 14, rarity: 'common' },
   ore_mithril: { id: 'ore_mithril', name: 'Mithrilerz', type: 'material', tier: 3, stack: 200, icon: '🟦', model: 'oreMithril', value: 34, rarity: 'uncommon' },
   ore_obsidian: { id: 'ore_obsidian', name: 'Obsidianerz', type: 'material', tier: 4, stack: 200, icon: '⬛', model: 'oreObsidian', value: 70, rarity: 'rare' },
-  herb_silberblatt: { id: 'herb_silberblatt', name: 'Silberblatt', type: 'material', tier: 1, stack: 200, icon: '🌿', model: 'herb', value: 5, rarity: 'common' },
+  herb_silberblatt: { id: 'herb_silberblatt', name: 'Silberblatt', type: 'material', tier: 1, stack: 20, icon: '🌿', model: 'herb', value: 5, rarity: 'common' },
   herb_mondblute: { id: 'herb_mondblute', name: 'Mondblüte', type: 'material', tier: 2, stack: 200, icon: '🌙', model: 'herb', value: 12, rarity: 'common' },
   herb_schattendorn: { id: 'herb_schattendorn', name: 'Schattendorn', type: 'material', tier: 3, stack: 200, icon: '🥀', model: 'herbDark', value: 30, rarity: 'uncommon' },
   herb_sternenwurz: { id: 'herb_sternenwurz', name: 'Sternenwurz', type: 'material', tier: 4, stack: 200, icon: '✨', model: 'herbGlow', value: 62, rarity: 'rare' },
@@ -298,6 +298,38 @@ export const ITEMS = {
     id: 'wolf_pelt', name: 'Wolfspelz', type: 'material', stack: 20,
     icon: '🐺', model: 'pelt', value: 14, rarity: 'common',
     desc: 'Dichtes Fell eines Moorwolfs. Grundstoff für Schneiderei.'
+  },
+  frostbeere: {
+    id: 'frostbeere', name: 'Frostbeere', type: 'consumable', stack: 10,
+    icon: '🫐', model: 'herb', value: 36, rarity: 'uncommon',
+    effect: { mana: '25 %', buff: 'kaltblut' }, cooldown: 20,
+    desc: 'Kühlt das Blut und schärft den Blick. Schmeckt nach Schnee und Metall.'
+  },
+  duftsalbe: {
+    id: 'duftsalbe', name: 'Duftsalbe', type: 'consumable', stack: 5,
+    icon: '🧴', model: 'salve', value: 42, rarity: 'uncommon',
+    effect: { heal: '25 %' }, cooldown: 25,
+    desc: 'Riecht nach Harz und hält Moorgeister fern. Lässt Wunden schneller schließen.'
+  },
+  drachenschuppe: {
+    id: 'drachenschuppe', name: 'Drachenschuppe', type: 'material', stack: 20,
+    icon: '🐲', model: 'scale', value: 68, rarity: 'rare',
+    desc: 'Hart wie Eisen, leicht wie Leder. Der einzige Grund, warum Schmiedestädte existieren.'
+  },
+  glutfeder: {
+    id: 'glutfeder', name: 'Glutfeder', type: 'material', stack: 20,
+    icon: '🪶', model: 'feather', value: 55, rarity: 'uncommon',
+    desc: 'Glüht noch Stunden nach dem Rupfen. Brennt in der Tasche, wenn man nicht aufpasst.'
+  },
+  wolf_fang: {
+    id: 'wolf_fang', name: 'Zahn des Moors', type: 'material', stack: 20,
+    icon: '🦷', model: 'tooth', value: 28, rarity: 'uncommon',
+    desc: 'Ein harter Zahn. Alchemisten zahlen gut dafür.'
+  },
+  soul_essence: {
+    id: 'soul_essence', name: 'Seelenessenz', type: 'material', stack: 20,
+    icon: '🔮', model: 'essence', value: 90, rarity: 'rare',
+    desc: 'Kalte Essenz, die in den Fingern kribbelt.'
   },
   bone_dust: {
     id: 'bone_dust', name: 'Knochenstaub', type: 'material', stack: 20,

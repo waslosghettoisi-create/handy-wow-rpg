@@ -64,7 +64,15 @@ export const WARES = {
 
   // Handwerkszunft: Material
   wolf_pelt: { price: 14 },
-  bone_dust: { price: 16 }
+  bone_dust: { price: 16 },
+
+  // Reisezubehör der Fernstraßen — teurer als in Ashenmoor, weil der Weg
+  // dorthin gefährlich ist. Ein Krug Bier für 6 Gold in Ashenmoor, 14 in
+  // Trollfurt: der Preis erzählt die Reise mit.
+  frostbeere: { price: 36 },
+  duftsalbe: { price: 42 },
+  drachenschuppe: { price: 68 },
+  glutfeder: { price: 55 }
 };
 
 /** Gegenstandsdefinition zu einer Ware (aus `items.js#STACKABLES`). */
@@ -96,9 +104,53 @@ export const VENDORS = {
     name: 'Wirt Boris', faction: 'zunft', kind: 'tavern',
     stock: ['ale', 'stew', 'bread']
   },
-  priester_aldric: {
-    name: 'Priester Aldric', faction: 'kirche', kind: 'temple',
+  // Achtung: der NPC in `npcs.js` heißt `priester_anselm` (Ashenmoor).
+  // Vorher stand hier `priester_aldric` — ein Händler, den es im Client nicht
+  // gibt. Der Tempel war damit nie erreichbar, ohne dass es auffiel.
+  priester_anselm: {
+    name: 'Priester Anselm', faction: 'kirche', kind: 'temple',
     stock: ['holy_water', 'elixir_regen']
+  },
+
+  /* --- Fernstraßen: Trollfurt, Eisfeste, Sandhafen, Schmiedestadt ---
+     Die Kennungen sind die NPC-Kennungen aus `game/data/npcs.js`. Jeder
+     dieser Händler führt etwas, das es in Ashenmoor nicht gibt — sonst wäre
+     der Weg dorthin nur Kulisse. */
+  wachmann_rosk: {
+    name: 'Wachmann Rosk', faction: 'zunft', kind: 'general',
+    stock: ['rope', 'torch', 'whetstone', 'glutfeder']
+  },
+  jaegerin_aura: {
+    name: 'Jägerin Aura', faction: 'zunft', kind: 'herbalist',
+    stock: ['duftsalbe', 'herb_silberblatt', 'antidote']
+  },
+  schamane_ulm: {
+    name: 'Schamane Ulm', faction: 'kirche', kind: 'temple',
+    stock: ['holy_water', 'elixir_mana', 'frostbeere']
+  },
+  priesterin_hilda: {
+    name: 'Priesterin Hilda', faction: 'kirche', kind: 'temple',
+    stock: ['holy_water', 'elixir_regen', 'frostbeere']
+  },
+  bergmann_klaus: {
+    name: 'Bergmann Klaus', faction: 'zunft', kind: 'general',
+    stock: ['rope', 'torch', 'whetstone', 'repair_kit']
+  },
+  nomadenfrau_zara: {
+    name: 'Nomadin Zara', faction: 'zunft', kind: 'herbalist',
+    stock: ['antidote', 'elixir_regen', 'duftsalbe']
+  },
+  jaeger_saadi: {
+    name: 'Wildhüter Saadi', faction: 'zunft', kind: 'general',
+    stock: ['waterskin', 'rope', 'glutfeder']
+  },
+  schmied_baldur: {
+    name: 'Meisterschmied Baldur', faction: 'zunft', kind: 'smith',
+    stock: ['repair_kit', 'whetstone', 'drachenschuppe']
+  },
+  drachenjaeger_kurna: {
+    name: 'Drachenjägerin Kurna', faction: 'zunft', kind: 'smith',
+    stock: ['drachenschuppe', 'glutfeder', 'elixir_regen']
   }
 };
 
@@ -167,7 +219,12 @@ export function vendorView(player, vendorId) {
       return {
         id: wareId,
         name: def.name || wareId,
-        icon: def.icon || '◆',
+        // Der Server hat **keine** Symbole — `STACKABLES` führt eine
+        // `iconId` für den Renderer, keinen Emoji. Früher stand hier ein
+        // `◆`-Platzhalter, der im Fenster den Clientwert (🍞) überschrieb,
+        // weil sich beide Seiten beim Zusammenführen auf den Serverwert
+        // einigten. Jetzt bleibt das Feld weg, wenn es nichts zu sagen gibt.
+        icon: def.icon || null,
         description: def.description || '',
         type: def.kind || 'consumable',
         kind: def.kind || 'consumable',

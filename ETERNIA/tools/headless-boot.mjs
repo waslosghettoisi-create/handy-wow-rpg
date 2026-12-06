@@ -828,6 +828,13 @@ async function main() {
     if (phantom.length) fail(`Fenster zeigt unbekannte Waren: ${phantom.join(', ')}`);
     else ok(`Händlerfenster: ${rowsAfter} Waren, alle aus dem Server-Sortiment`);
 
+    // Symbol aus der Clienttabelle: der Server schickt keins (er kennt nur
+    // `iconId`), und ein Platzhalter überschrieb früher das Symbol.
+    const firstRow = vendorSide?.querySelectorAll('.vendor-row')[0];
+    const symbol = firstRow?.querySelectorAll('.vendor-icon')[0]?.textContent || '';
+    if (!symbol || symbol === '◆') fail(`Warensymbol fehlt (Server schickt keins, Client sollte 🍞 zeigen — zeigt „${symbol}")`);
+    else ok(`Warensymbol aus der Clienttabelle: ${symbol}`);
+
     // Preisbindung: der gezeigte Preis muss der Serverpreis sein.
     const bread = serverStock.find(w => w.id === 'bread');
     if (!bread) { warn('Brot fehlt im Sortiment — Preisprüfung übersprungen'); return; }
@@ -859,6 +866,174 @@ async function main() {
     if (spent === expected) ok(`Kaufklick: 2× Brot für ${spent} Gold (erwartet ${expected})`);
     else fail(`Kaufklick kostete ${spent} Gold, erwartet ${expected}`);
     game.ui.close?.(`vendor-${npc.id}`);
+  }
+
+  /* ---------------------------------------------------------------------
+     Spielabläufe: Bewegung, Angriff, Sammeln, Zonenwechsel
+     ---------------------------------------------------------------------
+     Bis hierher prüfte der Prüfstand Anmeldung, Fenster und Händler — aber
+     nicht, ob man sich bewegen, kämpfen und sammeln kann. Das sind die
+     vier Dinge, die ein Spieler in der ersten Minute tut. */
+  await testGameplay();
+
+  async function testGameplay() {
+    if (!ownsServer) {
+      ok('Spielabläufe übersprungen (fremder Server, keine Debug-Schnittstelle)');
+      return;
+    }
+    const state0 = await debugCall({ action: 'state', name: game.player?.name });
+    if (!state0.ok) { warn('Serverzustand nicht lesbar — Spielabläufe übersprungen'); return; }
+
+    /* --- Bewegung --- */
+    // Nach dem Ausrichten die tatsächliche Serverposition lesen — nicht die
+    // aus `state0`, die vor dem Setzen galt.
+    const aligned = await debugCall({ action: 'setPosition', name: game.player.name, x: state0.x, z: state0.z });
+    await sleep(150);
+    const startX = aligned.x ?? state0.x;
+    const startZ = aligned.z ?? state0.z;
+    // Mitschnitt: Was verlässt den Client wirklich?
+    let lastCorrection = null;
+    game.net.on('correction', (m) => { lastCorrection = m; });
+    const sentMoves = [];
+    const origMove = game.net.move.bind(game.net);
+    game.net.move = (x, z, dt) => { sentMoves.push([x, z, dt]); return origMove(x, z, dt); };
+    // Ein echter Client sendet über `MoveThrottle` (100 ms Takt) — und genau
+    // dieser Takt entscheidet, welche Strecke der Server erlaubt. Wer hier
+    // direkt `net.move` mit fester `dt` ruft, prüft den Server gegen eine
+    // Zeit, die gar nicht vergangen ist.
+
+    // Bewegung über den echten Netzweg. Der Server begrenzt die Schrittweite
+    // (`PLAYER_SPEED · Toleranz · dt`); ein Sprung von 3 Einheiten würde
+    // zu Recht abgelehnt. Also in Schritten von ~0,6 Einheiten laufen — und
+    // danach prüfen, ob der Server mitgegangen ist.
+    //
+    // Wichtig: Der Standpunkt muss **auf dem Server** stehen, nicht nur in der
+    // Figur. Sonst rechnet der Server die Schritte ab seiner alten Position
+    // und lehnt die zweite Hälfte als zu weit ab.
+    const stepSize = 0.6;
+    const steps = 5;
+    await debugCall({ action: 'setPosition', name: game.player.name, x: startX, z: startZ });
+    await sleep(200);
+    await pumpRaf(1);
+    game.playerController?.teleport?.(startX, startZ);
+    await sleep(120);
+    let lastServerPos = { x: startX, z: startZ };
+    for (let i = 1; i <= steps; i++) {
+      // Über die Drossel senden, nicht daran vorbei — das ist der Weg, den
+      // ein Spieler mit Tastendruck nimmt.
+      game.move.push(startX + i * stepSize, startZ);
+      await sleep(150);
+      lastServerPos = await debugCall({ action: 'state', name: game.player.name });
+    }
+    await sleep(250);
+    await pumpRaf(2);
+    const distance = Math.hypot(lastServerPos.x - startX, lastServerPos.z - startZ);
+    const expectedDistance = stepSize * steps;
+    if (distance >= expectedDistance * 0.7) {
+      ok(`Bewegung: ${distance.toFixed(1)} von ${expectedDistance.toFixed(1)} Einheiten gelaufen`);
+    } else {
+      fail(`Bewegung kam nicht an (Server sieht ${distance.toFixed(1)} von ${expectedDistance.toFixed(1)})`);
+    }
+    // Zu schnelle Bewegung muss abgelehnt werden — sonst gäbe es keinen
+    // Schutz gegen Teleportieren.
+    game.net.move(startX + 40, startZ, 150);
+    await sleep(300);
+    const clipped = await debugCall({ action: 'state', name: game.player?.name });
+    const jumped = Math.hypot(clipped.x - lastServerPos.x, clipped.z - lastServerPos.z);
+    if (jumped > 5) fail(`Speed-Hack nicht erkannt (Sprung um ${jumped.toFixed(1)})`);
+    else ok(`Speed-Hack abgelehnt (Sprung um ${jumped.toFixed(1)} statt 40)`);
+
+    /* --- Angriff --- */
+    const enemies = game.nearbyEnemies || [];
+    if (!enemies.length) {
+      warn('kein Gegner in der Nähe — Angriff übersprungen');
+    } else {
+      const enemy = enemies[0];
+      // An den Gegner heran (Server prüft die Reichweite) und angreifen.
+      await debugCall({ action: 'setPosition', name: game.player.name, x: enemy.x, z: enemy.z + 1.2 });
+      await sleep(150);
+      await pumpRaf(1);
+      game.setTarget?.({ id: enemy.id, type: enemy.type, position: { x: enemy.x, z: enemy.z } });
+      const hpBefore = enemy.hp;
+      let dealt = 0;
+      game.net.on('damage', (m) => { if (m.target === enemy.id || m.id === enemy.id) dealt += m.amount || 0; });
+      game.attackNearest();
+      await sleep(500);
+      await pumpRaf(2);
+      const after = (game.nearbyEnemies || []).find(e => e.id === enemy.id);
+      const hpAfter = after ? after.hp : 0;
+      if (dealt > 0 || hpAfter < hpBefore) ok(`Angriff: ${dealt || (hpBefore - hpAfter)} Schaden an ${enemy.name}`);
+      else fail(`Angriff ohne Wirkung (${enemy.name}: ${hpBefore} → ${hpAfter})`);
+    }
+
+    /* --- Sammeln --- */
+    // Ein Sammelknoten in Reichweite: Position setzen, dann über den
+    // Knotenpunkt sammeln (der Server prüft Abstand und Beruf).
+    let lastGatherReject = null;
+    game.net.on('action_rejected', (m) => { if (m.action === 'gather') lastGatherReject = m.reason; });
+    const nodes = game.gatherNodes || game.nodeData || [];
+    game.send({ t: 'gather_nodes' });
+    await sleep(300);
+    await pumpRaf(1);
+    const nodeList = game.gatherNodes || [];
+    if (!nodeList.length) {
+      warn('keine Sammelknoten geladen — Sammeln übersprungen');
+    } else {
+      // Sammeln setzt einen Beruf voraus (`no_profession` sonst). Ein Spieler
+    // muss ihn also erst lernen — genau diesen Weg geht der Prüfstand.
+    const learnt = Object.keys(game.learnedProfessions || {}).length;
+    if (!learnt) {
+      game.sendAction({ type: 'learnProfession', profession: 'schmiedekunst' });
+      await sleep(400);
+      await pumpRaf(1);
+    }
+    const node = nodeList.find(n => n.available !== false);
+      if (!node) {
+        warn('alle Knoten erschöpft — Sammeln übersprungen');
+      } else {
+        await debugCall({ action: 'setPosition', name: game.player.name, x: node.x, z: node.z });
+        await sleep(150);
+        let gathered = null;
+        game.net.on('professions', (m) => { if (m.gathered) gathered = m.gathered; });
+        game.gatherNode?.(node.id);
+        await sleep(500);
+        await pumpRaf(2);
+        // Zweiter Versuch über die reine Serverabsicht, falls der Client den
+        // Knoten nicht kennt (Beruf fehlt o. ä.).
+        if (!gathered) {
+          game.sendAction({ type: 'gather', nodeId: node.id });
+          await sleep(400);
+        }
+        if (gathered) ok(`Sammeln: ${gathered.count}× ${gathered.defId} an ${node.id}`);
+        else fail(`Sammeln an ${node.id} ohne Ergebnis (${lastGatherReject || 'unbekannt'})`);
+        const profs = Object.keys(game.learnedProfessions || {});
+        if (profs.length) ok(`Beruf gelernt: ${profs.join(', ')}`);
+      }
+    }
+
+    /* --- Zonenwechsel --- */
+    const links = (await debugCall({ action: 'links' }))?.links || [];
+    const open = links.find(l => !l.blocked);
+    if (!open) {
+      // Stufe anheben und erneut fragen — die Sperre selbst wird geprüft.
+      const locked = links.find(l => l.blocked);
+      if (locked) {
+        ok(`Zonenwechsel: ${locked.name} korrekt gesperrt (Stufe ${Math.max(1, locked.level - 2)} nötig)`);
+        await debugCall({ action: 'setLevel', name: game.player.name, level: locked.level });
+        await sleep(150);
+        game.send({ t: 'travel', zone: locked.to });
+        await sleep(600);
+        await pumpRaf(2);
+        if (game.currentZone?.id === locked.to) ok(`Zonenwechsel: nach Stufenaufstieg in ${game.currentZoneName}`);
+        else fail(`Zonenwechsel nach ${locked.name} blieb aus (Zone ${game.currentZone?.id})`);
+      } else warn('keine Zonenübergänge gemeldet');
+    } else {
+      game.send({ t: 'travel', zone: open.to });
+      await sleep(600);
+      await pumpRaf(2);
+      if (game.currentZone?.id === open.to) ok(`Zonenwechsel: ${game.currentZoneName} erreicht (${game.world?.zone?.id})`);
+      else fail(`Zonenwechsel nach ${open.name} blieb aus (Zone ${game.currentZone?.id})`);
+    }
   }
 
   // Gildengründung braucht Stufe 10 — ein frischer Charakter wird abgelehnt.

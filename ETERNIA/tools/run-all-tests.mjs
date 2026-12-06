@@ -24,6 +24,8 @@ const suites = [
   { name: 'Erfolge/Bestiary (achievement-tests.js)', cmd: 'node', args: ['tests/achievement-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Bank/Auktionen (economy-tests.js)', cmd: 'node', args: ['tests/economy-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Händler/Kauf/Verkauf (vendor-tests.js)', cmd: 'node', args: ['tests/vendor-tests.js'], cwd: path.join(ROOT, 'server') },
+  { name: 'Zonen/Reisen (zone-tests.js)', cmd: 'node', args: ['tests/zone-tests.js'], cwd: path.join(ROOT, 'server') },
+  { name: 'Zonendaten aktuell (generate-zones.mjs --check)', cmd: 'node', args: ['tools/generate-zones.mjs', '--check'], cwd: ROOT },
   { name: 'Arena/PvP (arena-tests.js)', cmd: 'node', args: ['tests/arena-tests.js'], cwd: path.join(ROOT, 'server') },
   { name: 'Formel-Parität C#↔JS (verify-formulas.mjs)', cmd: 'node', args: ['tools/verify-formulas.mjs'], cwd: ROOT },
   { name: 'Dungeon-Protokoll-Parität C#↔Server (dungeon-protocol-tests.mjs)', cmd: 'node', args: ['tools/dungeon-protocol-tests.mjs'], cwd: ROOT },

@@ -44,7 +44,24 @@ function switchLabels(src) {
     else if (src[i] === '}') { depth--; if (depth === 0) { end = i; break; } }
   }
   const body = src.slice(start, end);
-  return [...body.matchAll(/case\s+"([a-z_0-9]+)":/g)].map(m => m[1]);
+  // Zwei Schreibweisen: `case "x":` und `case Msg.X:` (Konstante). Die
+  // Konstanten werden über `MsgNames` aus `NetProtocol.cs` aufgelöst —
+  // sonst meldet der Test jede konstantengeschriebene Nachricht als fehlend.
+  const consts = msgConstants();
+  const out = [];
+  for (const m of body.matchAll(/case\s+(?:"([a-z_0-9]+)"|Msg\.([A-Za-z0-9_]+))\s*:/g)) {
+    out.push(m[1] || consts[m[2]] || `msg.${m[2]}`);
+  }
+  return out;
+}
+
+/** `public const string X = "y";` → { X: 'y' } */
+function msgConstants() {
+  const out = {};
+  for (const m of NET_PROTOCOL.matchAll(/public const string ([A-Za-z0-9_]+)\s*=\s*"([a-z_0-9]+)";/g)) {
+    out[m[1]] = m[2];
+  }
+  return out;
 }
 
 test('Unity-NetClient: keine doppelten case-Labels (C# CS0152)', () => {
@@ -111,8 +128,10 @@ test('Jede Client-Nachricht aus NetProtocol kennt der Server', () => {
   for (const m of SERVER_SRC.matchAll(/case\s+'([a-z_0-9]+)'/g)) handled.add(m[1]);
 
   // `ping` beantwortet der Server über den Rahmen-Handler, nicht über einen case.
+  // `zone_changed` ist **nur** eine Server→Client-Nachricht; dass sie als
+  // Konstante in NetProtocol steht, heißt nicht, dass der Client sie sendet.
   const exempt = new Set(['ping', 'resume', 'register', 'login', 'create_character', 'select_character',
-    'move', 'attack', 'skill', 'potion', 'chat']);
+    'move', 'attack', 'skill', 'potion', 'chat', 'zone_changed']);
   const unknown = Object.entries(constants)
     .filter(([, v]) => !handled.has(v) && !exempt.has(v))
     .map(([k, v]) => `${k}→${v}`);

@@ -11,6 +11,7 @@
     "test:dungeon": "node tests/dungeon-tests.js",
     "test:raid": "node tests/raid-tests.js",
     "test:vendor": "node tests/vendor-tests.js",
+    "test:zone": "node tests/zone-tests.js",
     "test:all": "node ../tools/run-all-tests.mjs"
   },
   "dependencies": {

@@ -239,7 +239,10 @@ export class Store {
       arena_matches: 'INTEGER NOT NULL DEFAULT 0',
       bank_json: "TEXT NOT NULL DEFAULT '{}'",
       achievements_json: "TEXT NOT NULL DEFAULT '{}'",
-      titles_json: "TEXT NOT NULL DEFAULT '[]'"
+      titles_json: "TEXT NOT NULL DEFAULT '[]'",
+      // Zyklus 8: in welcher Zone der Charakter steht. Ohne diese Spalte
+      // landete jeder nach dem Ausloggen wieder in Ashenfall.
+      zone_id: "TEXT NOT NULL DEFAULT 'ashenfall'"
     };
     for (const [col, def] of Object.entries(want)) {
       if (!cols.includes(col)) {
@@ -395,7 +398,8 @@ export class Store {
       arenaMatches: row.arena_matches ?? 0,
       bank: safeParse(row.bank_json, {}),
       achievements: safeParse(row.achievements_json, {}),
-      titles: safeParse(row.titles_json, [])
+      titles: safeParse(row.titles_json, []),
+      zoneId: row.zone_id || 'ashenfall'
     };
   }
 
@@ -434,7 +438,7 @@ export class Store {
       quests_json=?, equip_json=?, inv_json=?, potions_json=?, mailbox_json=?, loot_json=?,
       talents_json=?, sockets_json=?, professions_json=?, reputation_json=?, collectibles_json=?,
       guild_id=?, arena_rating=?, arena_wins=?, arena_losses=?, arena_streak=?, arena_best=?,
-      arena_matches=?, bank_json=?, achievements_json=?, titles_json=?, updated_at=?
+      arena_matches=?, bank_json=?, achievements_json=?, titles_json=?, zone_id=?, updated_at=?
       WHERE id=?`)
       .run(char.level, char.xp, Math.round(char.hp), Math.round(char.mp), char.gold, char.kills,
         char.x, char.z,
@@ -448,6 +452,7 @@ export class Store {
         char.arenaStreak ?? 0, char.arenaBest ?? 0, char.arenaMatches ?? 0,
         JSON.stringify(char.bank || {}), JSON.stringify(char.achievements || {}),
         JSON.stringify(char.titles || []),
+        char.zoneId || 'ashenfall',
         Date.now(), char.id);
   }
 

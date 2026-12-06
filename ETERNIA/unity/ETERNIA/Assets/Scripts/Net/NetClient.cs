@@ -85,6 +85,11 @@ namespace Eternia.Net
         /// </summary>
         public event Action<string, string> OnRawDungeonMessage;
 
+        /// <summary>Zonenwechsel bestätigt (Server hat die Zone bereits gesetzt).</summary>
+        public event Action<InZoneChanged> OnZoneChanged;
+        /// <summary>Zuletzt bekannte Zone des eigenen Charakters.</summary>
+        public string CurrentZone { get; private set; }
+
         /// <summary>Roh-Nachrichten für Typen ohne eigene Auswertung (Typ + JSON).</summary>
         public event Action<string, string> OnRawMessage;
 
@@ -113,6 +118,13 @@ namespace Eternia.Net
             // Berufe / Sammeln
             "gather_nodes", "craft_result"
         };
+
+        /// <summary>Reise in eine Nachbarzone beantragen. Ob sie stattfindet, entscheidet der Server.</summary>
+        public void SendTravel(string zoneId)
+        {
+            if (string.IsNullOrEmpty(zoneId)) return;
+            Send(new OutTravel { zone = zoneId });
+        }
 
         /// <summary>Sendet ein beliebiges serialisierbares Nachrichtenobjekt.</summary>
         public void SendMessage(object message) => Send(message);
@@ -306,6 +318,12 @@ namespace Eternia.Net
                     // Ereignis-Visuals (VFX/UI) werden in Phase 2 über einen
                     // EventBus verteilt; aktuell bewusst nur geloggt.
                     break;
+                case Msg.ZoneChanged:
+                    var zc = JsonUtility.FromJson<InZoneChanged>(json);
+                    CurrentZone = zc?.zone;
+                    OnZoneChanged?.Invoke(zc);
+                    break;
+
                 default:
                     // Nachrichten, die der NetClient nicht selbst auswertet,
                     // gehen roh an interessierte Module (Dungeon-UI, Gilde,

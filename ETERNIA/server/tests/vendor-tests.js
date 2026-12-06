@@ -258,7 +258,12 @@ await test('vendorView liefert Sortiment mit Preisen und Kaufbarkeit', () => {
   assert.equal(view.id, 'haendlerin_lena');
   assert.equal(view.stock.length, VENDORS.haendlerin_lena.stock.length);
   for (const row of view.stock) {
-    assert.ok(row.name && row.icon, 'Name und Symbol fehlen');
+    // Name und Beschreibung kommen vom Server (er kennt die Gegenstands-
+    // definition), das Symbol **nicht** — `STACKABLES` führt nur `iconId`.
+    // Ein Serverplatzhalter würde das Clientsymbol überschreiben.
+    assert.ok(row.name, `Name fehlt bei ${row.id}`);
+    assert.ok(row.description, `Beschreibung fehlt bei ${row.id}`);
+    assert.equal(row.icon, null, `Server liefert ein Symbol für ${row.id}`);
     assert.ok(row.price >= 1);
     assert.equal(row.affordable, p.gold >= row.price);
   }
@@ -289,12 +294,78 @@ await test('Clienttabelle und Serverpreise dürfen nicht auseinanderlaufen', asy
   note(`${Object.keys(WARES).length} Warenpreise stimmen mit data/items.js überein`);
 });
 
-await test('Jede Ware des Servers kennt der Client (Anzeigename und Icon)', async () => {
+await test('Jede Ware des Servers kennt der Client (Name, Stapel, Symbol)', async () => {
   // Fehlt eine Ware im Client, zeigt das Fenster „◆" und den nackten
-  // Servernamen — kein Fehler, aber ein sichtbarer Bruch.
+  // Servernamen. Weichen Name oder Stapelgröße ab, sieht der Spieler etwas
+  // anderes als das, was der Server einlagert.
   const { ITEMS } = await import('../public/game/data/items.js');
-  const missing = Object.keys(WARES).filter(id => !ITEMS[id]);
-  assert.deepEqual(missing, [], 'ohne Client-Definition: ' + missing.join(', '));
+  const { STACKABLES } = await import('../src/items.js');
+  const problems = [];
+  for (const wareId of Object.keys(WARES)) {
+    const def = STACKABLES[wareId];
+    const client = ITEMS[wareId];
+    if (!def) { problems.push(`${wareId}: keine Serverdefinition`); continue; }
+    if (!client) { problems.push(`${wareId}: fehlt im Client`); continue; }
+    if (!client.icon) problems.push(`${wareId}: kein Symbol`);
+    if (client.name !== def.name) problems.push(`${wareId}: Name „${client.name}" ≠ „${def.name}"`);
+    if (client.stack !== def.stackSize) problems.push(`${wareId}: Stapel ${client.stack} ≠ ${def.stackSize}`);
+  }
+  assert.deepEqual(problems, [], problems.join(' · '));
+  note(`${Object.keys(WARES).length} Waren mit Name, Stapel und Symbol abgeglichen`);
+});
+
+await test('Der Server schickt kein Warensymbol — der Client hat das Symbol', () => {
+  // `STACKABLES` führt `iconId` (Renderername), kein Emoji. Ein Platzhalter
+  // wie „◆" im Serverbild überschrieb früher das Clientsymbol beim
+  // Zusammenführen — alle Waren sahen gleich aus.
+  const p = fakePlayer({ gold: 100 });
+  const view = vendorView(p, 'haendlerin_lena');
+  const withIcon = view.stock.filter(s => s.icon);
+  assert.deepEqual(withIcon, [], 'Server liefert Symbole: ' +
+    withIcon.map(s => `${s.id}=${s.icon}`).join(', '));
+});
+
+await test('Jede Stadt mit Laden hat einen Server-Händler', async () => {
+  // Die Clientdaten führen Läden für fünf Städte. Fehlte eine Kennung in
+  // `VENDORS`, öffnete sich ein leeres Fenster — und niemand merkte es,
+  // weil der Client die Warenliste selbst gezeichnet hat.
+  const { NPCS } = await import('../public/game/data/npcs.js');
+  const towns = new Map();
+  for (const npc of Object.values(NPCS)) {
+    if (!npc.shop) continue;
+    if (!towns.has(npc.town)) towns.set(npc.town, []);
+    towns.get(npc.town).push(npc.id);
+  }
+  const missing = [];
+  for (const [town, ids] of towns) {
+    const served = ids.filter(id => VENDORS[id]);
+    if (!served.length) missing.push(`${town} (${ids.join(', ')})`);
+  }
+  assert.deepEqual(missing, [], 'Städte ohne Server-Händler: ' + missing.join(' · '));
+  note(`${towns.size} Städte mit Laden, jede hat mindestens einen Server-Händler`);
+});
+
+await test('Jeder Händler im Server hat einen NPC im Client', async () => {
+  // Umgekehrt: ein Händler ohne NPC ist toter Code — man kann ihn nie
+  // ansprechen.
+  const { NPCS } = await import('../public/game/data/npcs.js');
+  const orphans = Object.keys(VENDORS).filter(id => !NPCS[id]);
+  assert.deepEqual(orphans, [], 'Händler ohne NPC: ' + orphans.join(', '));
+});
+
+await test('Ferne Händler sind teurer als der Kramladen in Ashenmoor', async () => {
+  // Der Preis erzählt die Reise: Wer nach Eisfeste läuft, zahlt mehr als
+  // am Stadttor. Sonst wäre der Weg dorthin nur Kulisse.
+  const share = Object.keys(WARES).filter(id => VENDORS.haendlerin_lena.stock.includes(id));
+  const common = share.find(id => id === 'bread');
+  assert.ok(common, 'Brot fehlt im Krämer-Sortiment');
+  const far = Object.entries(VENDORS)
+    .filter(([id, v]) => !['haendlerin_lena', 'schmied_halvar', 'kraeuterfrau_ida', 'wirt_boris', 'priester_anselm'].includes(id));
+  assert.ok(far.length >= 5, `nur ${far.length} Fernhändler`);
+  const maxFar = Math.max(...far.flatMap(([, v]) => v.stock.map(id => WARES[id].price)));
+  assert.ok(maxFar > WARES.bread.price * 5,
+    `teuerste Fernware ${maxFar} Gold ist nicht deutlich über Brot (${WARES.bread.price})`);
+  note(`${far.length} Fernhändler, teuerste Ware ${maxFar} Gold`);
 });
 
 await test('Sortiment in data/npcs.js nennt keine Waren, die es nicht gibt', async () => {

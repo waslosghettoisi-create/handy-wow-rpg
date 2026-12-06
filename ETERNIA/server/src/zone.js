@@ -7,6 +7,7 @@
  * als Broadcast an die Clients. Kein Client-Ergebnis wird übernommen.
  */
 
+import { WORLD_ZONES, START_ZONE, ENEMIES as ZONE_ENEMIES } from './zones.data.js';
 import {
   CLASSES, ENEMIES, QUESTS, SPAWNS, BOSS_SPAWN, RARITIES,
   xpNeeded, applyXp, computeStats, mitigate, rollDamage, makeItem, itemScore, randomInt,
@@ -65,8 +66,11 @@ export class Player {
     achievements = null, collectibles = null, titles = null, activeTitle = null, bank = null,
     professions = null, guildId = null, reputation = null,
     arenaRating = 1200, arenaWins = 0, arenaLosses = 0,
-    arenaStreak = 0, arenaBest = 0, arenaMatches = 0, spec = null }) {
+    arenaStreak = 0, arenaBest = 0, arenaMatches = 0, spec = null, zoneId = START_ZONE }) {
     this.id = 'p' + (entitySeq++);
+    // In welcher Zone der Spieler steht. Wird beim Reisen umgesetzt
+    // (`travelTo` in server.js) und beim Speichern mitgeschrieben.
+    this.zoneId = zoneId;
     this.kind = 'player';
     this.accountId = accountId;
     this.characterId = characterId;
@@ -162,7 +166,9 @@ export class Player {
 
 export class Enemy {
   constructor(type, x, z, spawnRef = null) {
-    const def = ENEMIES[type];
+    // Zonen-Gegner zuerst: `config.js#ENEMIES` kennt nur die vier Typen der
+    // Startzone, die Fernstraßen haben eigene (Frostwolf, Skorpion …).
+    const def = ZONE_ENEMIES[type] || ENEMIES[type];
     this.id = 'e' + (entitySeq++);
     this.kind = 'enemy';
     this.type = type;
@@ -187,7 +193,7 @@ export class Enemy {
     this.spawnRef = spawnRef;
   }
   get isBoss() { return !!ENEMIES[this.type].boss; }
-  get def() { return ENEMIES[this.type]; }
+  get def() { return ZONE_ENEMIES[this.type] || ENEMIES[this.type]; }
 }
 
 export class ZoneServer {
@@ -199,7 +205,11 @@ export class ZoneServer {
    */
   constructor({ broadcast = () => {}, send = () => {}, persist = () => {},
                 zoneId = 'ashenfall', groupMemberIds = null } = {}) {
-    this.zoneId = zoneId;
+    // Zusatzdaten der Zone (Gegner, Übergänge, Startpunkt). Die Startzone
+    // kommt aus `zones.data.js`, das aus den Clientdaten erzeugt wird; fällt
+    // die Kennung durch, bleibt der alte feste Spawnsatz als Notnagel.
+    this.zoneDef = WORLD_ZONES.find(z => z.id === zoneId) || null;
+    this.zoneId = this.zoneDef ? zoneId : START_ZONE;
     this.broadcast = broadcast;
     this.send = send;
     this.persist = persist;
@@ -219,16 +229,52 @@ export class ZoneServer {
   /* ================= SPAWNS ================= */
 
   initSpawns() {
-    for (const sp of SPAWNS) {
+    // Mit Zonendaten: der Spawnsatz der Zone. Bosse bekommen eine eigene
+    // Liste, weil sie über den Bosszyklus laufen (ein Boss, nicht viele).
+    const list = this.zoneDef ? this.zoneDef.spawns : SPAWNS;
+    for (const sp of list) {
+      if (sp.boss) continue;
       const e = new Enemy(sp.type, sp.x, sp.z);
       this.enemies.set(e.id, e);
       this.spawns.push({ x: sp.x, z: sp.z, type: sp.type, enemyId: e.id, respawnIn: 0 });
     }
+    this.bossSpawnPoint = this.zoneDef
+      ? (this.zoneDef.spawns.find(sp => sp.boss) || null)
+      : BOSS_SPAWN;
+  }
+
+  /**
+   * Alle Übergänge dieser Zone: `{ to, x, z, blocked }`.
+   *
+   * `blocked` ist gesetzt, wenn die Zielzone eine höhere Empfehlung hat als
+   * der Spieler Stufen — die Reise ist dann **gesperrt**, nicht verboten:
+   * Der Client zeigt den Hinweis, der Server weist die Absicht ab.
+   * Ashenfall hat keine Sperre; sonst käme niemand aus der Startzone.
+   */
+  linksFor(player) {
+    if (!this.zoneDef) return [];
+    return this.zoneDef.links.map((l) => {
+      const target = WORLD_ZONES.find(z => z.id === l.to);
+      const need = target ? target.recommendedLevel : 1;
+      const minimum = Math.max(1, need - 2);   // zwei Stufen Nachsicht
+      return {
+        to: l.to, name: target?.name || l.to, x: l.x, z: l.z,
+        level: need, blocked: (player?.level || 1) < minimum
+      };
+    });
+  }
+
+  /** Startpunkt der Zone (Stadt, sonst Mitte). */
+  get startPoint() {
+    if (this.zoneDef?.start) return this.zoneDef.start;
+    return { x: 0, z: 26 };
   }
 
   spawnBoss() {
     if (this.boss && !this.boss.dead) return this.boss;
-    const e = new Enemy(BOSS_SPAWN.type, BOSS_SPAWN.x, BOSS_SPAWN.z);
+    const point = this.bossSpawnPoint || BOSS_SPAWN;
+    if (!point) return null;
+    const e = new Enemy(point.type, point.x, point.z);
     this.enemies.set(e.id, e);
     this.boss = e;
     this.emit({ t: 'boss_spawn', id: e.id, hp: e.hp });
