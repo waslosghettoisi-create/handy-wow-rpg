@@ -248,16 +248,32 @@ export class MapPanel extends Panel {
     }
     ctx.setLineDash([]);
 
-    // Übergänge zwischen Zonen
+    // Übergänge zwischen Zonen. Sie werden nur für die eigene Zone beschriftet:
+    // Wo man steht, weiß man; ein Dutzend fremder Namen auf einer Karte wäre
+    // Rauschen. Unbekannte Zonen zeigen ihre Empfehlungsstufe statt des Namens
+    // — sonst läuft man ahnungslos in eine Zone, die einen sofort umlegt.
     for (const zone of Object.values(ZONES)) {
       for (const link of zone.links || []) {
         const target = ZONES[link.to];
         if (!target) continue;
         const [ax, ay] = this.worldToScreen(link.at.x, link.at.z);
-        ctx.fillStyle = '#d8b060';
+        const here = zone.id === (this.game.currentZone?.id || 'ashenfall');
+        ctx.fillStyle = here ? '#d8b060' : 'rgba(216,176,96,0.45)';
         ctx.beginPath();
-        ctx.arc(ax, ay, 5, 0, Math.PI * 2);
+        ctx.arc(ax, ay, here ? 5 : 3, 0, Math.PI * 2);
         ctx.fill();
+        if (!here) continue;
+        // Der Sperrstatus kommt vom Server (`zoneLinks`), die Stufe aus der
+        // Zonendefinition. `link.level` gibt es NICHT — die Übergänge in
+        // `data/zones.js` tragen nur `to`, `at` und `direction`.
+        const blocked = this.game.zoneLinks?.find?.(l => l.to === link.to)?.blocked;
+        const need = target.recommendedLevel ?? link.levelHint;
+        const label = blocked && need ? `${target.name} (Stufe ${need})` : target.name;
+        ctx.font = '11px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = blocked ? '#c87070' : '#e8d8b0';
+        ctx.fillText(label, ax, ay - 9);
+        ctx.textAlign = 'left';
       }
     }
 
